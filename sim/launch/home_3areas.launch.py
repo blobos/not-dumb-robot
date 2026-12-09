@@ -3,7 +3,6 @@
 Usage:
     ros2 launch robot_gazebo home_3areas.launch.py
     ros2 launch robot_gazebo home_3areas.launch.py gui:=false   # headless
-    ros2 launch robot_gazebo home_3areas.launch.py nav:=true
 
 This mirrors ``worlds.launch.py`` rather than including it, because the stock
 file hardcodes ``ign_args`` to " -r <world>" and so always starts the Gazebo
@@ -28,7 +27,6 @@ def generate_launch_description():
 
     world_name = LaunchConfiguration('world_name')
     use_sim_time = LaunchConfiguration('use_sim_time')
-    nav = LaunchConfiguration('nav')
     moveit_unite = LaunchConfiguration('moveit_unite')
     gui = LaunchConfiguration('gui')
 
@@ -70,7 +68,6 @@ def generate_launch_description():
     return LaunchDescription([
         DeclareLaunchArgument('world_name', default_value='home_3areas'),
         DeclareLaunchArgument('use_sim_time', default_value='true'),
-        DeclareLaunchArgument('nav', default_value='false'),
         DeclareLaunchArgument('moveit_unite', default_value='false'),
         DeclareLaunchArgument(
             'gui', default_value='true',

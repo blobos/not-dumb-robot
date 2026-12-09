@@ -31,6 +31,10 @@ would put objects outside the camera's view or hide them behind their own
 furniture. If you add models, keep them under 0.45 m or the camera will not see
 the room the same way.
 
+0.45 m is the **ceiling**, though, not the whole rule — there is a floor to the
+band as well. See [Taking this to the real
+robot](#taking-this-to-the-real-robot) for the usable range and why.
+
 ## Rooms and objects
 
 Kitchen (x `-6..-2`), base (x `-2..2`), living room (x `2..6`); all rooms span
@@ -92,8 +96,10 @@ ros2 launch robot_gazebo home_3areas.launch.py
 ```
 
 It takes roughly a minute to spawn everything and bring controllers up.
-`nav:=true` and `moveit_unite:=true` are passed through to `worlds.launch.py`
-if you want Nav2 or MoveIt.
+`moveit_unite:=true` is passed through to `spawn_model.launch.py` if you want
+MoveIt. (The stock `worlds.launch.py` also declares a `nav` argument, but it is
+a no-op — nothing consumes it — so this launch file does not carry it over.)
+Navigation here comes from `sim/nav/room_nav.py`, below.
 
 ### Headless (no Gazebo window)
 
