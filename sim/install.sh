@@ -15,6 +15,8 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 docker cp "$HERE/worlds/home_3areas.sdf" "$CONTAINER:$PKG/worlds/home_3areas.sdf"
 docker cp "$HERE/launch/home_3areas.launch.py" \
   "$CONTAINER:$PKG/launch/home_3areas.launch.py"
+docker exec "$CONTAINER" mkdir -p "$PKG/nav"
+docker cp "$HERE/nav/." "$CONTAINER:$PKG/nav/"
 
 # colcon --symlink-install proxies each file through build/ then install/
 docker exec "$CONTAINER" bash -lc "
@@ -27,4 +29,4 @@ docker exec "$CONTAINER" bash -lc "
     $WS/install/robot_gazebo/share/robot_gazebo/launch/home_3areas.launch.py
 "
 
-echo "installed home_3areas world + launch into $CONTAINER:$PKG"
+echo "installed home_3areas world + launch + nav into $CONTAINER:$PKG"

@@ -8,9 +8,13 @@ rooms and placeholder objects the robot camera can actually see.
 |  KITCHEN  |  | HOME/BASE |  | LIVING ROOM |
 |  x -6..-2 |  |  x -2..2  |  |   x 2..6    |
 +-----------+  +-----------+  +-------------+
-       dining table +          couch +
-       cup plate apple fork     remote cushion dog blanket
+  [2] dining table      [1] console      [3] couch: remote cushion dog
+      cup plate apple                       blanket
+      fork                              [3] tv on stand
 ```
+
+`[1] [2] [3]` are the navigation stops — see
+[Navigation](#navigation-drive-to-a-room-and-scan-it).
 
 ## The height constraint
 
@@ -72,7 +76,7 @@ freely, they are all plain boxes.
 
 ## Running it
 
-`sim/install.sh` copies the world and launch file into the running
+`sim/install.sh` copies the world, launch file and `sim/nav/` into the running
 `jetrover_humble_dev` container's `robot_gazebo` package and re-points the
 `build/` + `install/` symlinks (the workspace uses `--symlink-install`).
 
@@ -91,36 +95,137 @@ It takes roughly a minute to spawn everything and bring controllers up.
 `nav:=true` and `moveit_unite:=true` are passed through to `worlds.launch.py`
 if you want Nav2 or MoveIt.
 
+### Headless (no Gazebo window)
+
+`gui:=false` starts only the physics server (`ign gazebo -s`). The camera still
+renders, because sensors run in the server process — this is the reliable way
+to run on a machine with no working GPU/OpenGL, or over SSH:
+
+```bash
+ros2 launch robot_gazebo home_3areas.launch.py gui:=false
+```
+
+Verified headless: 26 models spawn, `/depth_cam/depth_cam` publishes ~19-30 Hz,
+no OpenGL errors.
+
 Override `CONTAINER=` or `WS=` in `install.sh` if your environment differs.
 
-## Capturing camera frames
+## Navigation: drive to a room and scan it
 
-The camera publishes RGB (not depth, despite the name) on
-`/depth_cam/depth_cam` — 640x400, hfov 1.047 rad. `capture_views.py` drives to
-the table, couch and TV, poses the arm, and saves a PNG per stop:
+`sim/nav/room_nav.py` gives the robot three numbered destinations. Reaching a
+destination *is* the scan — one camera frame per surface, so detection never
+has to run continuously while the robot drives.
+
+```
+Commands
+  1  return to base
+  2  go to kitchen
+  3  go to living room
+  s  scan here (capture and report)
+  q  quit
+```
 
 ```bash
 # inside the container, with the scene running
-python3 sim/capture_views.py          # writes PNGs to $CAPTURE_DIR or cwd
+python3 sim/nav/room_nav.py          # interactive menu
+python3 sim/nav/room_nav.py 2        # straight to the kitchen
+# or from another shell, without blocking:
+ros2 topic pub --once /room_nav/request std_msgs/msg/String '{data: "3"}'
 ```
 
-What it produces is checked in under `docs/`:
+Set `CAPTURE_DIR` to choose where the PNGs land (default: cwd).
+
+Each run is: tuck the arm, turn to the target heading, drive through the
+doorway transit points, square up to the standoff pose, raise the arm to
+`LOOK_DOWN`, grab one frame.
+
+### Why a stop is also a scan
+
+The waypoints were not guessed by driving around. `sim/nav/geometry.py` is a
+pinhole model of the real camera, and a search over the drivable floor picked
+the standoff that puts **every** target object inside the image with margin:
+
+```
+$ python3 sim/nav/geometry.py
+camera: 0.450 m high, 0.256 m ahead, 18.5 deg down, hfov 60.0 deg
+vertical fov 39.7 deg -> top edge 1.3 deg above horizontal
+
+kitchen       robot=(-3.37, 0.00) yaw=180 deg
+    (-4.62, 0.42, 0.32)      u=557 v= 92 d=0.98 m  in    56 px per 10 cm
+    (-4.62, -0.42, 0.2875)   u= 86 v=110 d=0.99 m  in    56 px per 10 cm
+    ...
+    => OK, whole surface in one frame
+```
+
+`u,v` are pixel coordinates in the 640x400 image, `d` is metres from the lens,
+and the last column is roughly how many pixels a 10 cm object covers — the
+smallest item (the fork, ~17 cm long) still spans most of a 100 px budget.
+
+`sim/nav/test_geometry.py` locks this in: 12 tests asserting every target is in
+frame, large enough to detect, inside the walls, and that the camera model
+itself is right (square pixels, optical axis at image centre, points behind the
+camera culled, farther objects projecting higher).
+
+### The waypoints
+
+| Stop | Key | Robot pose (x, y, yaw) | Standoff | Sees |
+|---|---|---|---|---|
+| 2 kitchen | `kitchen` | -3.37, 0.00, 180 deg | 1.25 m | fork, apple, plate, cup |
+| 3 living | `living_couch` | 4.52, -0.12, -90 deg | 1.35 m | remote, cushion, dog, blanket |
+| 3 living | `living_tv` | 4.50, 0.55, 90 deg | 1.03 m | whole TV + stand |
+| 1 base | `base` | 0.61, 0.83, 90 deg | 0.95 m | toolbox, mug |
+
+The living room needs **two** poses because the couch items face -Y and the TV
+faces +Y; no single camera position sees both. Command `3` does both, back to
+back. To add a surface, add an entry to `WAYPOINTS` in `sim/nav/waypoints.py`,
+list its target points, then run `python3 sim/nav/geometry.py` until it reports
+`OK`.
+
+Proof frames, captured by the node itself:
 
 | Frame | Shows |
 |---|---|
-| [docs/kitchen_table.png](docs/kitchen_table.png) | fork, apple, plate, cup on the table |
-| [docs/living_couch.png](docs/living_couch.png) | blanket, dog, cushion, remote on the couch |
-| [docs/living_tv.png](docs/living_tv.png) | TV on its stand |
-| [docs/base_area.png](docs/base_area.png) | toolbox and mug on the base console |
-
-The arm pose it uses (`joint2=0.95, joint3=-0.55, joint4=1.50`) puts the camera
-at ~0.45 m pitched ~30 deg down, which frames a whole table or couch top from
-about 1 m away. That is the pose to copy for object-detection work: higher arm
-poses look level and overshoot the furniture, lower ones lose the room.
+| [docs/nav_scan_kitchen.png](docs/nav_scan_kitchen.png) | fork, apple, plate, cup |
+| [docs/nav_scan_living_couch.png](docs/nav_scan_living_couch.png) | blanket, cushion, dog, remote |
+| [docs/nav_scan_living_tv.png](docs/nav_scan_living_tv.png) | TV and stand |
+| [docs/nav_scan_base.png](docs/nav_scan_base.png) | toolbox and mug |
 
 Note the camera has no depth output, so detection here is colour/geometry on
 the RGB image. The objects are deliberately flat-shaded saturated colours to
 make that easy.
+
+## Taking this to the real robot
+
+The 0.45 m envelope is an **upper bound**, not the only rule. Two limits stack:
+
+1. **Top.** The camera tops out at 0.569 m and, at the scan pose, its top edge
+   only reaches ~1.3 deg above horizontal. Anything above ~0.45 m on a surface
+   is at risk of being cut off, so keep object tops under it.
+2. **Bottom.** At the scan pose the camera is pitched 18.5 deg down with a
+   39.7 deg vertical field of view, so the frame's bottom edge is 38 deg below
+   horizontal. An object sitting on a surface **lower than about 0.25 m** tends
+   to fall below the bottom of the frame at these standoffs, or be hidden by
+   the near edge of the table/couch.
+
+So the usable band on a real surface is roughly **0.25 m to 0.45 m above the
+floor**. A table at 0.30 m with items 0.05-0.15 m tall lands inside it. If your
+real furniture is standard height (a dining table at 0.75 m), either raise the
+arm, stand further back, or drop the assumption and re-derive the waypoints
+with `geometry.py` — the maths is the same, only `CAM_HEIGHT`/`CAM_PITCH_DOWN`
+change.
+
+Practical differences from the sim:
+
+* **Static vs dynamic.** Scene models are `static`, so bumping a chair stops
+  the robot. Real objects get pushed and knocked over. Check the frame is
+  still right after a bump — that is exactly what the `s` command is for.
+* **Lens and lighting.** Sim objects are flat-shaded saturated primaries.
+  Real ones are not. Budget for that when swapping in a real detector: the
+  pixel sizes above are the ceiling, not the expected accuracy.
+* **Odom drift.** `drive_to` closes the loop on `/odom` only. It re-squares to
+  the target heading at each stop, so small drift is absorbed, but a long
+  real-world run wants wheel odometry calibrated or Nav2 behind the same
+  waypoints.
 
 ## Gotchas
 
