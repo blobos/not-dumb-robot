@@ -1,2 +1,7 @@
 __pycache__/
 *.pyc
+
+# Runtime frames land in sim/captures/ too; only the committed proof frames
+# (nav_scan_*.png) are fixtures the tests depend on.
+sim/captures/scan_*.png
+sim/captures/snap*.png

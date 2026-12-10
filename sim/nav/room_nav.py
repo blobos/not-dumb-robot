@@ -30,7 +30,8 @@ import threading
 import time
 
 # nav/ is copied in beside this file; import the modules, not the package.
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
 import detect as detector  # noqa: E402
 import flash  # noqa: E402
 import waypoints as wp  # noqa: E402
@@ -64,7 +65,12 @@ def yaw_of(q):
 class RoomNav(Node):
     def __init__(self, out_dir=None):
         super().__init__('room_nav')
-        self.out_dir = out_dir or os.environ.get('CAPTURE_DIR') or os.getcwd()
+        # Frames land next to the package as captures/, the same directory the
+        # committed proof frames live in - so every PNG this node writes is in
+        # one obvious place instead of whatever directory the shell was in.
+        self.out_dir = os.path.abspath(
+            out_dir or os.environ.get('CAPTURE_DIR')
+            or os.path.join(HERE, '..', 'captures'))
         os.makedirs(self.out_dir, exist_ok=True)
         self.cmd = self.create_publisher(Twist, '/controller/cmd_vel', 10)
         self.arm = self.create_publisher(

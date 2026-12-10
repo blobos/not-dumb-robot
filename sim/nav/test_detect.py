@@ -4,8 +4,8 @@ Run inside the container (needs cv2 + numpy):
 
     python3 sim/nav/test_detect.py
 
-Point ``CAPTURES`` at ``sim/docs`` (default is relative to this file) so the
-test does not need the simulator running.
+Point ``CAPTURES`` at ``sim/captures`` (default is relative to this file) so
+the test does not need the simulator running.
 """
 
 import os
@@ -21,7 +21,7 @@ import detect as d  # noqa: E402
 import waypoints as wp  # noqa: E402
 
 CAPTURES = os.environ.get(
-    'CAPTURES', os.path.join(HERE, '..', 'docs'))
+    'CAPTURES', os.path.join(HERE, '..', 'captures'))
 
 # waypoint -> (proof-frame name, robot pose at capture). The poses are the ones
 # the waypoint stops at, recorded when the frames were taken; detection is

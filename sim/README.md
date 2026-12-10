@@ -21,6 +21,7 @@ rooms and placeholder objects the robot camera can actually see.
 ```bash
 ./sim/run.sh            # terminal 1: opens Gazebo, takes ~1 minute
 ./sim/drive.sh          # terminal 2: keyboard control, then Ctrl-C to stop
+./sim/drive.sh snap     # terminal 3: photograph what the camera sees, label it
 ```
 
 That is all you need. `run.sh` raises the Gazebo window for you and points the
@@ -189,8 +190,12 @@ Commands
 ros2 topic pub --once /room_nav/request std_msgs/msg/String '{data: "3"}'
 ```
 
-Set `CAPTURE_DIR` to choose where the PNGs land (default: cwd; the directory is
-created if missing).
+Frames land in `sim/captures/`, the same directory the committed proof frames
+live in. The container has its own checkout of the package, so `drive.sh`
+copies back the frames that run just wrote (and only those — the proof frames
+are never overwritten) rather than leaving them somewhere inside the
+container. Set `CAPTURE_DIR` to write somewhere else (used as-is, with no
+copy-back); the directory is created if missing.
 
 Each run is: tuck the arm, turn to the target heading, drive through the
 doorway transit points, square up to the standoff pose, raise the arm to
@@ -245,14 +250,16 @@ Proof frames, captured by the node itself:
 
 | Frame | Shows |
 |---|---|
-| [docs/nav_scan_kitchen.png](docs/nav_scan_kitchen.png) | fork, apple, plate, cup |
-| [docs/nav_scan_living_couch.png](docs/nav_scan_living_couch.png) | blanket, cushion, dog, remote |
-| [docs/nav_scan_living_tv.png](docs/nav_scan_living_tv.png) | TV and stand |
-| [docs/nav_scan_base.png](docs/nav_scan_base.png) | toolbox and mug |
+| [captures/nav_scan_kitchen.png](captures/nav_scan_kitchen.png) | fork, apple, plate, cup |
+| [captures/nav_scan_living_couch.png](captures/nav_scan_living_couch.png) | blanket, cushion, dog, remote |
+| [captures/nav_scan_living_tv.png](captures/nav_scan_living_tv.png) | TV and stand |
+| [captures/nav_scan_base.png](captures/nav_scan_base.png) | toolbox and mug |
 
-Note the camera has no depth output, so detection here is colour/geometry on
-the RGB image. The objects are deliberately flat-shaded saturated colours to
-make that easy.
+These are committed fixtures, not scratch output: `test_detect.py` and
+`test_classify.py` verify against them, and `snap.py` writes new frames here by
+default. Note the camera has no depth output, so detection here is
+colour/geometry on the RGB image. The objects are deliberately flat-shaded
+saturated colours to make that easy.
 
 ## Vision: verifying each scan
 
@@ -260,7 +267,7 @@ Every frame the node captures is checked against what *should* be on that
 surface. `sim/nav/detect.py` is that verifier:
 
 ```bash
-python3 sim/nav/detect.py ../docs/nav_scan_kitchen.png --waypoint kitchen
+python3 sim/nav/detect.py ../captures/nav_scan_kitchen.png --waypoint kitchen
 python3 sim/nav/detect.py --image f.png --waypoint living_tv --pose 4.50 0.55 90
 ```
 
@@ -310,15 +317,97 @@ detector drops in behind that same signature — the rest of the node (`scan`,
 with real textures; the colour palette approach would not survive them.
 
 Tests need `cv2`, so run them inside the container (the project sources
-`sim/docs` alongside `nav/` for exactly this):
+`sim/captures` alongside `nav/` for exactly this):
 
 ```bash
 docker exec jetrover_humble_dev bash -lc '
   source /root/ros2_ws/install/setup.bash
   cd /root/ros2_ws/src/robot_gazebo/nav
-  python3 -m pytest test_detect.py test_geometry.py -q'
-# 17 passed
+  python3 -m pytest test_detect.py test_geometry.py test_classify.py -q'
+# 27 passed
 ```
+
+## Vision without a waypoint: what is in this picture
+
+`detect.py` needs a waypoint, because it projects known world positions. That
+is the right tool for "did the scan see the four things it should", and the
+wrong tool for "I put a lemon on the table, can the CV see it".
+
+`sim/nav/classify.py` answers the second question. It is told nothing about
+where the robot is or what should be there — it segments the frame by palette
+colour, throws away surface (table top, floor, wall) by looking for blobs that
+hug the frame edges, and labels what is left with the nearest palette colour.
+
+```bash
+./sim/drive.sh snap                              # grab a frame where the robot is
+./sim/drive.sh snap --expect cup plate apple fork
+./sim/drive.sh snap --draw /tmp/annotated.png    # box + label the result
+```
+
+`snap` only captures — no driving, no arm move — so it is also the quickest way
+to check what the camera can actually see before you commit a waypoint to it.
+Inside the container it is `python3 sim/nav/snap.py`, with `--out`, `--settle`,
+`--raw` (save without classifying) and `--topic`.
+
+To try a new object without touching code, describe its colour and pass it in:
+
+```bash
+echo '{"lemon": [240, 240, 60]}' > /tmp/extra.json
+./sim/drive.sh snap --labels /tmp/extra.json --expect lemon --draw /tmp/x.png
+```
+
+`--sample U V` prints the LAB value under a pixel of a frame, which is how you
+pick that RGB from a real capture rather than guessing.
+
+### What it cannot do, and why
+
+Colour is all this looks at, so some things are indistinguishable and are
+reported as a family instead of a guess:
+
+| Scene | Reported as | Why |
+|---|---|---|
+| cushion, mug | `cushion|mug` | their rendered colours are 7 LAB apart |
+| cup, fork, plate | `cup|fork|plate` | all near-neutral greys |
+| TV stand | *not found* | its grey matches the wall behind it |
+
+Those are the honest limits of palette segmentation and the reason the
+navigation path verifies against a known expectation instead: around a
+waypoint, "is the cup where the map says it is" is unambiguous even when
+"which grey thing is that" is not. `test_classify.py` pins both the successes
+and the stand's blind spot so it cannot silently regress into a pass.
+
+### Adding an object to the scene
+
+The palette in `detect.py` (`PALETTE`, 12 rendered RGB values) is the "model"
+today. There are no training images: the colour is the whole classifier.
+
+* **Distinct colour, new object** — sample its rendered colour from a capture
+  (`--sample`), add it to `PALETTE`, then add a waypoint target + `expect`
+  entry. Keep it at least ~25 LAB from every existing entry or it joins a
+  family and stops being individually detectable.
+* **Same colour as something else** — you need geometry, not colour. That is
+  what `detect.py` does: project the expected position, measure colour in that
+  window. Nothing to add to the palette.
+* **Real objects, real textures** — colour will not survive them. This is where
+  YOLO goes, and *that* is where labelled images are needed. The seam is
+  `verify_frame(img_rgb, key, pose=None)`; `classify()` is the same seam for
+  the waypoint-free path.
+
+### Where the CV runs
+
+The camera is just a ROS 2 topic, and the detector is just a subscriber, so
+nothing is "handed to the robot" — the same node runs anywhere that can see it:
+
+| | Topic | Notes |
+|---|---|---|
+| sim (Gazebo Fortress) | `/depth_cam/depth_cam` | rgb8, 640x400, ~26 Hz via `ros_gz_bridge` |
+| real robot (HiWonder stack) | `/depth_cam/rgb/image_raw` | plus `/depth_cam/depth/image_raw` |
+
+`snap.py --topic ...` and `room_nav`'s subscription are the only two places
+that name a topic, so pointing this at the real camera is that one change.
+Running the detector "onboard" (Jetson) versus on the PC does not change the
+code either: it is `cv2`/`numpy` and needs no GPU. A YOLO model is where that
+choice starts to matter, and it slots in behind the same two functions.
 
 ## Flash
 
@@ -389,8 +478,15 @@ Practical differences from the sim:
   the robot. Real objects get pushed and knocked over. Check the frame is
   still right after a bump — that is exactly what the `s` command is for.
 * **Lens and lighting.** Sim objects are flat-shaded saturated primaries.
-  Real ones are not. Budget for that when swapping in a real detector: the
-  pixel sizes above are the ceiling, not the expected accuracy.
+  Real ones are not. Palette colour matching will not survive them — that is
+  the point to swap in a learned detector (see [what it cannot
+  do](#what-it-cannot-do-and-why)). The pixel sizes above are the ceiling of
+  what the camera resolves, not the expected accuracy.
+* **What "the robot has onboard CV" means here.** The HiWonder examples
+  (object classification, colour sorting, hand tracking) run on the Jetson
+  from the same Dabai camera topic and are colour/Lab based, not a trained
+  network. So a palette classifier is a fair stand-in, and the topic is the
+  contract: anything that subscribes to it can be this project's detector.
 * **Odom drift.** `drive_to` closes the loop on `/odom` only. It re-squares to
   the target heading at each stop, so small drift is absorbed, but a long
   real-world run wants wheel odometry calibrated or Nav2 behind the same
