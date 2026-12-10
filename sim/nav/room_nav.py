@@ -29,6 +29,12 @@ import sys
 import threading
 import time
 
+# nav/ is copied in beside this file; import the modules, not the package.
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import detect as detector  # noqa: E402
+import flash  # noqa: E402
+import waypoints as wp  # noqa: E402
+
 import numpy as np
 import rclpy
 from geometry_msgs.msg import Twist
@@ -39,15 +45,13 @@ from sensor_msgs.msg import Image
 from std_msgs.msg import String
 from trajectory_msgs.msg import JointTrajectory, JointTrajectoryPoint
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import waypoints as wp  # noqa: E402
-
 MENU = """
 Commands
   1  return to base
   2  go to kitchen
   3  go to living room
-  s  scan here (capture and report)
+  s  scan here (capture, flash, report)
+  f  toggle flash here
   q  quit
 """
 
@@ -71,6 +75,7 @@ class RoomNav(Node):
             String, '/room_nav/request', self._on_request, 10)
         self.pose = None
         self.img = None
+        self.flash_on = False
         self._queue = queue.Queue()
 
     # ---------------------------------------------------------------- inputs
@@ -167,17 +172,42 @@ class RoomNav(Node):
         return self.pose
 
     # ------------------------------------------------------------------ scan
-    def scan(self, label):
-        """One frame at the stop - the waypoint guarantees the surface fits."""
+    def _flash(self, on):
+        """Scene light. Accepted by Gazebo but does not reach pixels here."""
+        if self.pose is None or not flash.flash_effective():
+            return
+        fn = flash.flash_on if on else flash.flash_off
+        ok, detail = fn(self.pose)
+        if not ok:
+            self.get_logger().warn('flash %s failed: %s'
+                                   % ('on' if on else 'off', detail))
+
+    def scan(self, label, waypoint=None):
+        """One frame at the stop - the waypoint guarantees the surface fits.
+
+        Lane the flash (a no-op on this stack, see ``flash.py``) and the
+        verification in one place so a capture is always reported the same way.
+        """
         self.set_arm(wp.LOOK_DOWN)
         self.spin(1.0)
-        if self.img is None:
-            print('  no frame available')
-            return None
-        path = os.path.join(self.out_dir, 'scan_%s.png' % label)
-        PILImage.fromarray(self.img).save(path)
-        print('  captured %s' % path)
-        return path
+        was_on = self.flash_on
+        self._flash(True)
+        if not was_on:
+            self.spin(0.4)  # let the light reach the sensor before sampling
+        try:
+            if self.img is None:
+                print('  no frame available')
+                return None
+            path = os.path.join(self.out_dir, 'scan_%s.png' % label)
+            PILImage.fromarray(self.img).save(path)
+            print('  captured %s' % path)
+            if waypoint and waypoint in wp.WAYPOINTS:
+                results = detector.verify_frame(self.img, waypoint, self.pose)
+                print(detector.summarise(results))
+            return path
+        finally:
+            if not was_on:
+                self._flash(False)
 
     # -------------------------------------------------------------- commands
     def do_stop(self, name):
@@ -194,7 +224,7 @@ class RoomNav(Node):
                       'surface in one frame'
                       % (key, self.pose[0], self.pose[1],
                          math.degrees(self.pose[2])))
-            self.scan(key)
+            self.scan(key, waypoint=key)
         if self.pose:
             print('  done: %d one-frame capture%s in %s'
                   % (len(keys), '' if len(keys) == 1 else 's', name))
@@ -210,12 +240,31 @@ class RoomNav(Node):
         elif cmd == '3':
             self.do_stop('living')
         elif cmd == 's':
-            self.scan('here')
+            self.scan('here', waypoint=self._nearest_waypoint())
+        elif cmd == 'f':
+            if self.pose:
+                self.flash_on = not self.flash_on
+                fn = flash.flash_on if self.flash_on else flash.flash_off
+                ok, detail = fn(self.pose)
+                print('  flash %s: %s'
+                      % ('on' if self.flash_on else 'off',
+                         'ok' if ok else detail))
         elif cmd in wp.STOPS:
             self.do_stop(cmd)
         elif cmd:
             print('  unknown command %r' % raw)
         return True
+
+    def _nearest_waypoint(self, max_dist=0.5):
+        """Waypoint the robot is standing on, so a bare 's' can still verify."""
+        if self.pose is None:
+            return None
+        best, best_d = None, max_dist
+        for name, w in wp.WAYPOINTS.items():
+            d = math.hypot(w['x'] - self.pose[0], w['y'] - self.pose[1])
+            if d <= best_d:
+                best, best_d = name, d
+        return best
 
 
 def _stdin_loop(node):

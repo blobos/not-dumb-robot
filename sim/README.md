@@ -127,7 +127,8 @@ Commands
   1  return to base
   2  go to kitchen
   3  go to living room
-  s  scan here (capture and report)
+  s  scan here (capture, flash, report)
+  f  toggle flash here
   q  quit
 ```
 
@@ -143,7 +144,7 @@ Set `CAPTURE_DIR` to choose where the PNGs land (default: cwd).
 
 Each run is: tuck the arm, turn to the target heading, drive through the
 doorway transit points, square up to the standoff pose, raise the arm to
-`LOOK_DOWN`, grab one frame.
+`LOOK_DOWN`, grab one frame, and verify it (below).
 
 ### Why a stop is also a scan
 
@@ -174,12 +175,15 @@ camera culled, farther objects projecting higher).
 
 ### The waypoints
 
-| Stop | Key | Robot pose (x, y, yaw) | Standoff | Sees |
+| Stop | Key | Robot pose (x, y, yaw) | Standoff | Verifies |
 |---|---|---|---|---|
 | 2 kitchen | `kitchen` | -3.37, 0.00, 180 deg | 1.25 m | fork, apple, plate, cup |
 | 3 living | `living_couch` | 4.52, -0.12, -90 deg | 1.35 m | remote, cushion, dog, blanket |
 | 3 living | `living_tv` | 4.50, 0.55, 90 deg | 1.03 m | whole TV + stand |
 | 1 base | `base` | 0.61, 0.83, 90 deg | 0.95 m | toolbox, mug |
+
+Each entry also carries an `expect=[...]` list naming those objects, which is
+what `detect.py` verifies the frame against.
 
 The living room needs **two** poses because the couch items face -Y and the TV
 faces +Y; no single camera position sees both. Command `3` does both, back to
@@ -199,6 +203,115 @@ Proof frames, captured by the node itself:
 Note the camera has no depth output, so detection here is colour/geometry on
 the RGB image. The objects are deliberately flat-shaded saturated colours to
 make that easy.
+
+## Vision: verifying each scan
+
+Every frame the node captures is checked against what *should* be on that
+surface. `sim/nav/detect.py` is that verifier:
+
+```bash
+python3 sim/nav/detect.py ../docs/nav_scan_kitchen.png --waypoint kitchen
+python3 sim/nav/detect.py --image f.png --waypoint living_tv --pose 4.50 0.55 90
+```
+
+Output is one line per expected object with a match confidence:
+
+```
+$ CAPTURE_DIR=/tmp/final python3 sim/nav/room_nav.py 2
+  at kitchen      (-3.31, 0.00) facing 178 deg - whole surface in one frame
+  captured /tmp/final/scan_kitchen.png
+  OK   cup       match  99%
+  OK   plate     match  61%
+  OK   apple     match  65%
+  OK   fork      match  99%
+  4/4 objects found
+```
+
+Verified on all four proof frames: 14/14 objects, and a mismatched
+frame/waypoint pair correctly reports misses rather than false positives.
+
+### How it works, and why not YOLO yet
+
+The waypoints already know what is on each surface (`expect=[...]` in
+`sim/nav/waypoints.py`), and are chosen so the whole surface is in one frame.
+So the job is **verification, not discovery** — and verification is far more
+robust here than unsupervised detection, which merges adjacent objects and
+mislabels the greys (cup/plate/fork/stand are all near-neutral).
+
+For each expected object it:
+
+1. projects the object's world position to a pixel with `geometry.py`;
+2. sizes a sampling window from the object's real dimensions via
+   `geometry.pixel_size`, so the window scales with standoff;
+3. searches +/-36 px around the projection for the best colour match, because
+   the robot stops 3-7 cm off nominal (~40 px at a 1 m standoff) and dead
+   reckoning from `/odom` is not pixel-exact;
+4. scores the window against that object's rendered RGB in `PALETTE`
+   (`COLOUR_TOL=30`, `MIN_HIT_FRAC=0.18`).
+
+That is why `scan()` passes the *actual* pose to `verify_frame(img, key,
+pose)` rather than trusting the nominal waypoint: a 0.5 m lateral error makes
+the check fail, which `test_detect.py` asserts.
+
+**Swapping in YOLO.** `verify_frame(img_rgb, key, pose=None)` returning
+`list[dict]` of `{name, found, frac, centre, offset, bbox}` is the seam. A real
+detector drops in behind that same signature — the rest of the node (`scan`,
+`summarise`, the CLI) does not change. Do that when you move to real objects
+with real textures; the colour palette approach would not survive them.
+
+Tests need `cv2`, so run them inside the container (the project sources
+`sim/docs` alongside `nav/` for exactly this):
+
+```bash
+docker exec jetrover_humble_dev bash -lc '
+  source /root/ros2_ws/install/setup.bash
+  cd /root/ros2_ws/src/robot_gazebo/nav
+  python3 -m pytest test_detect.py test_geometry.py -q'
+# 17 passed
+```
+
+## Flash
+
+"Flash" means two different things here, and only one exists on the hardware.
+
+**Indicator LED (real hardware).** The controller board has addressable LEDs on
+`/ros_robot_controller/set_led` (`LedState`: `id, on_time, off_time, repeat`).
+That is the only light the robot physically has. It is a status indicator on
+the chassis — it does not illuminate the scene or help the camera:
+
+```bash
+python3 sim/nav/flash.py on --led --pose 0 0 0   # pulse the real LED
+```
+
+**Scene illumination (simulation).** `sim/nav/flash.py` drives Gazebo's
+`light_config` service to add a light above the camera. Be aware of a measured
+limitation on this stack — **Gazebo Fortress 6.18**:
+
+* a light *created at runtime* is accepted by the service (`data: true`) but
+  does **not** change the rendered camera image: `diffuse` up to 20 at a 1 m
+  standoff produced a <1 grey-level change, far below the ~40 needed to be
+  visible;
+* editing the *declared* `sun` light does reach the sensor, but not reliably
+  per-frame;
+* the world's `<ambient>` is 1.0 1.0 1.0, which saturates the scene — nothing
+  can add brightness on top of it.
+
+So the flash is honest about being a no-op for pixels:
+
+```bash
+python3 sim/nav/flash.py check
+# sim flash reaches pixels: no (Gazebo Fortress 6.18 - see flash.py docstring)
+```
+
+`flash_on()` still reports `ok` (the command was accepted) and
+`flash_effective()` tells the truth; `room_nav` only bothers with the scene
+light when `SIM_FLASH_WORKS=1` is set, so set that if you port this to a
+renderer where lights do work. The `f` command is there to prove the plumbing
+end-to-end.
+
+**Consequence for vision:** the detector must work under the ambient light that
+is already in the world. It does — the palette is calibrated against rendered
+frames, not against a flash-lit exposure.
 
 ## Taking this to the real robot
 
