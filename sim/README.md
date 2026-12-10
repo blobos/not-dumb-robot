@@ -16,6 +16,23 @@ rooms and placeholder objects the robot camera can actually see.
 `[1] [2] [3]` are the navigation stops — see
 [Navigation](#navigation-drive-to-a-room-and-scan-it).
 
+## Quick start
+
+```bash
+./sim/run.sh            # terminal 1: opens Gazebo, takes ~1 minute
+./sim/drive.sh          # terminal 2: keyboard control, then Ctrl-C to stop
+```
+
+That is all you need. `run.sh` raises the Gazebo window for you and points the
+GUI camera at the robot, so you should see it as soon as the world loads.
+
+**If you see no window**, it is not a failed launch — GNOME opens it behind
+your other windows. `run.sh` raises it automatically; if it still ends up
+hidden (or you pressed something), run `python3 sim/raise_window.py`, or pick
+"Gazebo" from the window switcher (`Super`+`Tab`).
+
+See [Running it](#running-it) for the details.
+
 ## The height constraint
 
 The robot camera sits on the end of the arm, and even fully extended it never
@@ -80,13 +97,35 @@ freely, they are all plain boxes.
 
 ## Running it
 
-`sim/install.sh` copies the world, launch file and `sim/nav/` into the running
-`jetrover_humble_dev` container's `robot_gazebo` package and re-points the
-`build/` + `install/` symlinks (the workspace uses `--symlink-install`).
+Two scripts, two terminals. `run.sh` installs the scene into the container first
+(`install.sh`) and then launches it.
 
 ```bash
-./sim/install.sh
+# terminal 1 - starts Gazebo in a window, leave it running
+./sim/run.sh
 
+# terminal 2 - drive with the keyboard (i forward, , back, j/l turn, k stop)
+./sim/drive.sh
+```
+
+Wait for the robot to appear (about a minute). `run.sh` raises the Gazebo
+window when it appears and aims the GUI camera at the robot, so the robot stays
+in frame while you drive. `./sim/drive.sh` is stock `teleop_twist_keyboard`,
+remapped to `/controller/cmd_vel`. Hold Shift for `I J K L` to strafe — this
+base is mecanum, so it slides sideways without turning. Run
+`./sim/drive.sh nav` instead for the room menu (`1` base, `2` kitchen,
+`3` living room, `s` scan, `q` quit).
+
+`drive.sh` needs an interactive terminal for the keyboard mode (the teleop node
+reads raw keystrokes), so run it directly in a terminal window rather than from
+a script or pipe. `./sim/drive.sh nav` has no such restriction.
+
+If the Gazebo window does not open, pass `gui:=false` to `run.sh`; everything
+else (topics, camera, navigation) still works without a window.
+
+Under the hood `run.sh` is `install.sh` plus:
+
+```bash
 docker exec -it jetrover_humble_dev bash
 source /opt/ros/humble/setup.bash
 source /root/ros2_ws/install/setup.bash
@@ -94,6 +133,17 @@ export MACHINE_TYPE=JetRover_Mecanum LIDAR_TYPE=A1 DEPTH_CAMERA_TYPE=Dabai
 export DISPLAY=:1 QT_X11_NO_MITSHM=1
 ros2 launch robot_gazebo home_3areas.launch.py
 ```
+
+`run.sh` also runs `xhost +si:localuser:root` first: the container runs as root
+but talks to your desktop X server, which otherwise refuses it with
+`qt.qpa.xcb: could not connect to display` and the GUI dies while the server
+keeps running.
+
+GNOME will not give focus to a window opened by a background process, so the
+Gazebo window lands behind everything and looks like a launch failure. After
+starting the launch, `run.sh` runs `sim/raise_window.py` to find the window and
+raise it, and calls the `/gui/follow` service so the camera tracks `robot`.
+Both are harmless no-ops if they cannot run.
 
 It takes roughly a minute to spawn everything and bring controllers up.
 `moveit_unite:=true` is passed through to `spawn_model.launch.py` if you want
@@ -108,7 +158,7 @@ renders, because sensors run in the server process — this is the reliable way
 to run on a machine with no working GPU/OpenGL, or over SSH:
 
 ```bash
-ros2 launch robot_gazebo home_3areas.launch.py gui:=false
+./sim/run.sh gui:=false
 ```
 
 Verified headless: 26 models spawn, `/depth_cam/depth_cam` publishes ~19-30 Hz,
@@ -133,14 +183,14 @@ Commands
 ```
 
 ```bash
-# inside the container, with the scene running
-python3 sim/nav/room_nav.py          # interactive menu
-python3 sim/nav/room_nav.py 2        # straight to the kitchen
-# or from another shell, without blocking:
+./sim/drive.sh nav                   # interactive menu
+./sim/drive.sh nav 2                 # straight to the kitchen
+# from another shell, without blocking:
 ros2 topic pub --once /room_nav/request std_msgs/msg/String '{data: "3"}'
 ```
 
-Set `CAPTURE_DIR` to choose where the PNGs land (default: cwd).
+Set `CAPTURE_DIR` to choose where the PNGs land (default: cwd; the directory is
+created if missing).
 
 Each run is: tuck the arm, turn to the target heading, drive through the
 doorway transit points, square up to the standoff pose, raise the arm to

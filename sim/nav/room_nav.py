@@ -65,6 +65,7 @@ class RoomNav(Node):
     def __init__(self, out_dir=None):
         super().__init__('room_nav')
         self.out_dir = out_dir or os.environ.get('CAPTURE_DIR') or os.getcwd()
+        os.makedirs(self.out_dir, exist_ok=True)
         self.cmd = self.create_publisher(Twist, '/controller/cmd_vel', 10)
         self.arm = self.create_publisher(
             JointTrajectory, '/arm_controller/joint_trajectory', 10)
