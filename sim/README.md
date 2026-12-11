@@ -1,7 +1,7 @@
 # Three-area home scene for JetRover
 
-A Gazebo Fortress world for the JetRover mecanum base with three connected
-rooms and placeholder objects the robot camera can actually see.
+A Gazebo Fortress world for the JetRover mecanum base, with three connected
+rooms and placeholder objects the robot camera can see.
 
 ```
 +-----------+  +-----------+  +-------------+
@@ -13,7 +13,7 @@ rooms and placeholder objects the robot camera can actually see.
       fork                              [3] tv on stand
 ```
 
-`[1] [2] [3]` are the navigation stops — see
+`[1] [2] [3]` are the navigation stops. See
 [Navigation](#navigation-drive-to-a-room-and-scan-it).
 
 ## Quick start
@@ -24,34 +24,34 @@ rooms and placeholder objects the robot camera can actually see.
 ./sim/drive.sh snap     # terminal 3: photograph what the camera sees, label it
 ```
 
-That is all you need. `run.sh` raises the Gazebo window for you and points the
-GUI camera at the robot, so you should see it as soon as the world loads.
+That is all you need. `run.sh` installs the scene into the container, launches
+it, raises the Gazebo window and points the GUI camera at the robot, so the
+robot is in frame as soon as the world loads.
 
-**If you see no window**, it is not a failed launch — GNOME opens it behind
-your other windows. `run.sh` raises it automatically; if it still ends up
-hidden (or you pressed something), run `python3 sim/raise_window.py`, or pick
-"Gazebo" from the window switcher (`Super`+`Tab`).
+**If you see no window**, the launch probably worked. GNOME opens windows from
+background processes behind everything else. `run.sh` raises it for you. If it
+is still hidden, run `python3 sim/raise_window.py`, or pick "Gazebo" from the
+window switcher (`Super`+`Tab`).
 
 See [Running it](#running-it) for the details.
 
 ## The height constraint
 
-The robot camera sits on the end of the arm, and even fully extended it never
-gets higher than **0.569 m** above the floor (0.534 m when it is not pitched
-up). So the whole scene is built inside a **0.45 m** envelope:
+The camera sits on the end of the arm. Fully extended and pitched up it reaches
+**0.569 m** above the floor, and 0.534 m when it is not pitched up. The scene is
+built inside a **0.45 m** envelope:
 
-* walls are 0.45 m tall — the robot sees over them into the neighbouring rooms;
+* walls are 0.45 m tall, so the robot sees over them into the next room;
 * every piece of furniture tops out at or below 0.45 m;
 * every loose object sits on a surface below that.
 
-This is why the furniture looks low and flat. It is deliberate: anything taller
-would put objects outside the camera's view or hide them behind their own
-furniture. If you add models, keep them under 0.45 m or the camera will not see
-the room the same way.
+The furniture looks low and flat because of this. Anything taller would put
+objects outside the camera's view or hide them behind their own furniture. Keep
+new models under 0.45 m.
 
-0.45 m is the **ceiling**, though, not the whole rule — there is a floor to the
-band as well. See [Taking this to the real
-robot](#taking-this-to-the-real-robot) for the usable range and why.
+0.45 m is the upper bound, not the whole rule. There is a lower bound too. See
+[Taking this to the real robot](#taking-this-to-the-real-robot) for the usable
+range and why.
 
 ## Rooms and objects
 
@@ -63,7 +63,7 @@ enough for the robot to drive through without clipping.
 
 | Model | Pose (x y z) | Notes |
 |---|---|---|
-| `dining_table` | -4.6 0 0 | 1.2 x 1.4 m top, surface z = 0.28 |
+| `dining_table` | -4.6 0 0 | top 0.9 x 1.2 m, surface z = 0.28 |
 | `chair_a` / `chair_b` | -4.6 ±0.9 0 | on the table's long sides, facing in |
 | `table_cup` | -4.62 0.42 0.32 | white cylinder |
 | `table_plate` | -4.62 0.14 0.29 | white disc |
@@ -82,8 +82,8 @@ enough for the robot to drive through without clipping.
 | `tv_stand` | 4.5 1.6 0.10 | top z = 0.20 |
 | `tv` | 4.5 1.6 0.32 | dark panel |
 
-The four couch items are the interchangeable set — swap their poses/colours
-freely, they are all plain boxes.
+The four couch items are the interchangeable set. Swap their poses or colours
+freely; they are all plain boxes.
 
 ### Home / base
 
@@ -98,8 +98,8 @@ freely, they are all plain boxes.
 
 ## Running it
 
-Two scripts, two terminals. `run.sh` installs the scene into the container first
-(`install.sh`) and then launches it.
+Two scripts, two terminals. `run.sh` installs the scene into the container
+first (`install.sh`) and then launches it.
 
 ```bash
 # terminal 1 - starts Gazebo in a window, leave it running
@@ -112,16 +112,16 @@ Two scripts, two terminals. `run.sh` installs the scene into the container first
 Wait for the robot to appear (about a minute). `run.sh` raises the Gazebo
 window when it appears and aims the GUI camera at the robot, so the robot stays
 in frame while you drive. `./sim/drive.sh` is stock `teleop_twist_keyboard`,
-remapped to `/controller/cmd_vel`. Hold Shift for `I J K L` to strafe — this
-base is mecanum, so it slides sideways without turning. Run
-`./sim/drive.sh nav` instead for the room menu (`1` base, `2` kitchen,
-`3` living room, `s` scan, `q` quit).
+remapped to `/controller/cmd_vel`. Hold Shift for `I J K L` to strafe; this base
+is mecanum, so it slides sideways without turning. Run `./sim/drive.sh nav`
+instead for the room menu (`1` base, `2` kitchen, `3` living room, `s` scan,
+`q` quit).
 
-`drive.sh` needs an interactive terminal for the keyboard mode (the teleop node
-reads raw keystrokes), so run it directly in a terminal window rather than from
-a script or pipe. `./sim/drive.sh nav` has no such restriction.
+`drive.sh` needs an interactive terminal for the keyboard mode, because the
+teleop node reads raw keystrokes. Run it directly in a terminal window rather
+than from a script or pipe. `./sim/drive.sh nav` has no such restriction.
 
-If the Gazebo window does not open, pass `gui:=false` to `run.sh`; everything
+If the Gazebo window does not open, pass `gui:=false` to `run.sh`. Everything
 else (topics, camera, navigation) still works without a window.
 
 Under the hood `run.sh` is `install.sh` plus:
@@ -135,9 +135,9 @@ export DISPLAY=:1 QT_X11_NO_MITSHM=1
 ros2 launch robot_gazebo home_3areas.launch.py
 ```
 
-`run.sh` also runs `xhost +si:localuser:root` first: the container runs as root
+`run.sh` also runs `xhost +si:localuser:root` first. The container runs as root
 but talks to your desktop X server, which otherwise refuses it with
-`qt.qpa.xcb: could not connect to display` and the GUI dies while the server
+`qt.qpa.xcb: could not connect to display`, and the GUI dies while the server
 keeps running.
 
 GNOME will not give focus to a window opened by a background process, so the
@@ -148,30 +148,31 @@ Both are harmless no-ops if they cannot run.
 
 It takes roughly a minute to spawn everything and bring controllers up.
 `moveit_unite:=true` is passed through to `spawn_model.launch.py` if you want
-MoveIt. (The stock `worlds.launch.py` also declares a `nav` argument, but it is
-a no-op — nothing consumes it — so this launch file does not carry it over.)
-Navigation here comes from `sim/nav/room_nav.py`, below.
+MoveIt. The stock `worlds.launch.py` also declares a `nav` argument, but nothing
+consumes it, so this launch file does not carry it over. Navigation here comes
+from `sim/nav/room_nav.py`, below.
 
 ### Headless (no Gazebo window)
 
 `gui:=false` starts only the physics server (`ign gazebo -s`). The camera still
-renders, because sensors run in the server process — this is the reliable way
-to run on a machine with no working GPU/OpenGL, or over SSH:
+renders, because sensors run in the server process. This is the reliable way to
+run on a machine with no working GPU/OpenGL, or over SSH:
 
 ```bash
 ./sim/run.sh gui:=false
 ```
 
-Verified headless: 26 models spawn, `/depth_cam/depth_cam` publishes ~19-30 Hz,
-no OpenGL errors.
+Verified headless: the 25 scene models plus the robot spawn,
+`/depth_cam/depth_cam` publishes at about 32 Hz, and there are no OpenGL
+errors.
 
 Override `CONTAINER=` or `WS=` in `install.sh` if your environment differs.
 
 ## Navigation: drive to a room and scan it
 
 `sim/nav/room_nav.py` gives the robot three numbered destinations. Reaching a
-destination *is* the scan — one camera frame per surface, so detection never
-has to run continuously while the robot drives.
+destination *is* the scan: one camera frame per surface, so detection never has
+to run continuously while the robot drives.
 
 ```
 Commands
@@ -192,25 +193,30 @@ ros2 topic pub --once /room_nav/request std_msgs/msg/String '{data: "3"}'
 
 Frames land in `sim/captures/`, the same directory the committed proof frames
 live in. The container has its own checkout of the package, so `drive.sh`
-copies back the frames that run just wrote (and only those — the proof frames
-are never overwritten) rather than leaving them somewhere inside the
-container. Set `CAPTURE_DIR` to write somewhere else (used as-is, with no
-copy-back); the directory is created if missing.
+copies back the frames that run just wrote, and only those, so the proof frames
+are never overwritten. Set `CAPTURE_DIR` to write somewhere else (used as-is,
+with no copy-back); the directory is created if missing.
 
 Each run is: tuck the arm, turn to the target heading, drive through the
 doorway transit points, square up to the standoff pose, raise the arm to
-`LOOK_DOWN`, grab one frame, and verify it (below).
+`LOOK_DOWN`, grab one frame, and verify it.
 
 ### Why a stop is also a scan
 
 The waypoints were not guessed by driving around. `sim/nav/geometry.py` is a
 pinhole model of the real camera, and a search over the drivable floor picked
-the standoff that puts **every** target object inside the image with margin:
+the standoff that puts every target object inside the image with margin:
 
 ```
 $ python3 sim/nav/geometry.py
 camera: 0.450 m high, 0.256 m ahead, 18.5 deg down, hfov 60.0 deg
 vertical fov 39.7 deg -> top edge 1.3 deg above horizontal
+
+base          robot=(0.61, 0.83) yaw=90 deg
+    (0.38, 1.78, 0.35)       u=135 v= 99 d=0.69 m  in    80 px per 10 cm
+    (0.85, 1.78, 0.345)      u=512 v=103 d=0.69 m  in    80 px per 10 cm
+    frame bottom reaches the floor at never (floor entirely in view)
+    => OK, whole surface in one frame
 
 kitchen       robot=(-3.37, 0.00) yaw=180 deg
     (-4.62, 0.42, 0.32)      u=557 v= 92 d=0.98 m  in    56 px per 10 cm
@@ -220,8 +226,9 @@ kitchen       robot=(-3.37, 0.00) yaw=180 deg
 ```
 
 `u,v` are pixel coordinates in the 640x400 image, `d` is metres from the lens,
-and the last column is roughly how many pixels a 10 cm object covers — the
-smallest item (the fork, ~17 cm long) still spans most of a 100 px budget.
+and the last column is how many pixels a 10 cm object covers. The smallest item
+is the fork at 0.15 m, so it still spans about 84 px of the kitchen frame,
+against the 8 cm window (`WINDOW_EXTENT`) that `detect.py` actually samples.
 
 `sim/nav/test_geometry.py` locks this in: 12 tests asserting every target is in
 frame, large enough to detect, inside the walls, and that the camera model
@@ -233,7 +240,7 @@ camera culled, farther objects projecting higher).
 | Stop | Key | Robot pose (x, y, yaw) | Standoff | Verifies |
 |---|---|---|---|---|
 | 2 kitchen | `kitchen` | -3.37, 0.00, 180 deg | 1.25 m | fork, apple, plate, cup |
-| 3 living | `living_couch` | 4.52, -0.12, -90 deg | 1.35 m | remote, cushion, dog, blanket |
+| 3 living | `living_couch` | 4.52, -0.12, -90 deg | 1.38 m | remote, cushion, dog, blanket |
 | 3 living | `living_tv` | 4.50, 0.55, 90 deg | 1.03 m | whole TV + stand |
 | 1 base | `base` | 0.61, 0.83, 90 deg | 0.95 m | toolbox, mug |
 
@@ -241,7 +248,7 @@ Each entry also carries an `expect=[...]` list naming those objects, which is
 what `detect.py` verifies the frame against.
 
 The living room needs **two** poses because the couch items face -Y and the TV
-faces +Y; no single camera position sees both. Command `3` does both, back to
+faces +Y, so no single camera position sees both. Command `3` does both, back to
 back. To add a surface, add an entry to `WAYPOINTS` in `sim/nav/waypoints.py`,
 list its target points, then run `python3 sim/nav/geometry.py` until it reports
 `OK`.
@@ -257,8 +264,8 @@ Proof frames, captured by the node itself:
 
 These are committed fixtures, not scratch output: `test_detect.py` and
 `test_classify.py` verify against them, and `snap.py` writes new frames here by
-default. Note the camera has no depth output, so detection here is
-colour/geometry on the RGB image. The objects are deliberately flat-shaded
+default. The sim bridge only carries the RGB frame, so detection here is
+colour and geometry on the RGB image. The objects are deliberately flat-shaded
 saturated colours to make that easy.
 
 ## Vision: verifying each scan
@@ -266,34 +273,37 @@ saturated colours to make that easy.
 Every frame the node captures is checked against what *should* be on that
 surface. `sim/nav/detect.py` is that verifier:
 
+Run it with `cv2` available, so inside the container:
+
 ```bash
-python3 sim/nav/detect.py ../captures/nav_scan_kitchen.png --waypoint kitchen
-python3 sim/nav/detect.py --image f.png --waypoint living_tv --pose 4.50 0.55 90
+docker exec jetrover_humble_dev bash -lc '
+  source /root/ros2_ws/install/setup.bash
+  cd /root/ros2_ws/src/robot_gazebo/nav
+  python3 detect.py ../captures/nav_scan_kitchen.png --waypoint kitchen'
 ```
 
 Output is one line per expected object with a match confidence:
 
 ```
-$ CAPTURE_DIR=/tmp/final python3 sim/nav/room_nav.py 2
-  at kitchen      (-3.31, 0.00) facing 178 deg - whole surface in one frame
-  captured /tmp/final/scan_kitchen.png
-  OK   cup       match  99%
-  OK   plate     match  61%
-  OK   apple     match  65%
-  OK   fork      match  99%
+../captures/nav_scan_kitchen.png
+  OK   cup       match 100%
+  OK   plate     match  58%
+  OK   apple     match  60%
+  OK   fork      match  77%
   4/4 objects found
 ```
 
-Verified on all four proof frames: 14/14 objects, and a mismatched
-frame/waypoint pair correctly reports misses rather than false positives.
+Verified on all four proof frames: 14/14 objects found. A kitchen frame
+checked against the `base` waypoint at the kitchen's real pose finds 0 of 2,
+which is `test_wrong_frame_finds_nothing` in `test_detect.py`.
 
 ### How verification works, and why not YOLO here
 
 The waypoints already know what is on each surface (`expect=[...]` in
 `sim/nav/waypoints.py`), and are chosen so the whole surface is in one frame.
-So the job is **verification, not discovery** — and verification is far more
-robust here than unsupervised detection, which merges adjacent objects and
-mislabels the greys (cup/plate/fork/stand are all near-neutral).
+So the job is verification, not discovery, and verification is far more robust
+here than unsupervised detection, which merges adjacent objects and mislabels
+the greys (cup, plate, fork and stand are all near-neutral).
 
 For each expected object it:
 
@@ -301,23 +311,28 @@ For each expected object it:
 2. sizes a sampling window from the object's real dimensions via
    `geometry.pixel_size`, so the window scales with standoff;
 3. searches +/-36 px around the projection for the best colour match, because
-   the robot stops 3-7 cm off nominal (~40 px at a 1 m standoff) and dead
-   reckoning from `/odom` is not pixel-exact;
+   the robot stops a few centimetres off nominal and dead reckoning from
+   `/odom` is not pixel-exact. The error is not small: 7 cm of lateral offset
+   at a 1 m standoff moves a projected object about 39 px, which is what
+   `SEARCH_PX` is sized for;
 4. scores the window against that object's rendered RGB in `PALETTE`
    (`COLOUR_TOL=30`, `MIN_HIT_FRAC=0.18`).
 
-That is why `scan()` passes the *actual* pose to `verify_frame(img, key,
-pose)` rather than trusting the nominal waypoint: a 0.5 m lateral error makes
-the check fail, which `test_detect.py` asserts.
+That is why `scan()` passes the actual pose to `verify_frame(img, key, pose)`
+instead of trusting the nominal waypoint: a 0.5 m lateral error makes the check
+fail, which `test_detect.py` asserts.
 
 **Swapping in YOLO.** `verify_frame(img_rgb, key, pose=None)` returning
 `list[dict]` of `{name, found, frac, centre, offset, bbox}` is the seam for the
-*verification* path. For the discovery path `detector.py` already has both
-backends behind one call — see [Real object detection](#real-object-detection-yolo).
-Colour will not survive real textures, which is what that section is for.
+verification path. For the discovery path `detector.py` already has both
+backends behind one call; see [Real object
+detection](#real-object-detection-yolo). Colour will not survive real textures,
+which is what that section is for.
 
-Tests need `cv2`, so run them inside the container (the project sources
-`sim/captures` alongside `nav/` for exactly this):
+## Tests
+
+Run them inside the container. `cv2` and `numpy` are needed, and one test in
+`test_state.py` needs ROS:
 
 ```bash
 docker exec jetrover_humble_dev bash -lc '
@@ -325,8 +340,11 @@ docker exec jetrover_humble_dev bash -lc '
   cd /root/ros2_ws/src/robot_gazebo/nav
   python3 -m pytest test_detect.py test_geometry.py test_classify.py \
     test_state.py -q'
-# 51 passed, 1 skipped (52 passed with the ROS env sourced)
+# 52 passed
 ```
+
+Without sourcing the ROS environment, that one test skips: 51 passed,
+1 skipped.
 
 ## Vision without a waypoint: what is in this picture
 
@@ -335,7 +353,7 @@ is the right tool for "did the scan see the four things it should", and the
 wrong tool for "I put a lemon on the table, can the CV see it".
 
 `sim/nav/classify.py` answers the second question. It is told nothing about
-where the robot is or what should be there — it segments the frame by palette
+where the robot is or what should be there. It segments the frame by palette
 colour, throws away surface (table top, floor, wall) by looking for blobs that
 hug the frame edges, and labels what is left with the nearest palette colour.
 
@@ -345,7 +363,7 @@ hug the frame edges, and labels what is left with the nearest palette colour.
 ./sim/drive.sh snap --draw /tmp/annotated.png    # box + label the result
 ```
 
-`snap` only captures — no driving, no arm move — so it is also the quickest way
+`snap` only captures. No driving, no arm move. That makes it the quickest way
 to check what the camera can actually see before you commit a waypoint to it.
 Inside the container it is `python3 sim/nav/snap.py`, with `--out`, `--settle`,
 `--raw` (save without classifying) and `--topic`.
@@ -357,8 +375,8 @@ echo '{"lemon": [240, 240, 60]}' > /tmp/extra.json
 ./sim/drive.sh snap --labels /tmp/extra.json --expect lemon --draw /tmp/x.png
 ```
 
-`--sample U V` prints the LAB value under a pixel of a frame, which is how you
-pick that RGB from a real capture rather than guessing.
+`--sample U V` prints the RGB and LAB value under a pixel of a frame, which is
+how you pick that RGB from a real capture rather than guessing.
 
 ### What it cannot do, and why
 
@@ -371,7 +389,7 @@ reported as a family instead of a guess:
 | cup, fork, plate | `cup|fork|plate` | all near-neutral greys |
 | TV stand | *not found* | its grey matches the wall behind it |
 
-Those are the honest limits of palette segmentation and the reason the
+Those are the honest limits of palette segmentation, and the reason the
 navigation path verifies against a known expectation instead: around a
 waypoint, "is the cup where the map says it is" is unambiguous even when
 "which grey thing is that" is not. `test_classify.py` pins both the successes
@@ -382,23 +400,23 @@ and the stand's blind spot so it cannot silently regress into a pass.
 The palette in `detect.py` (`PALETTE`, 12 rendered RGB values) is the "model"
 today. There are no training images: the colour is the whole classifier.
 
-* **Distinct colour, new object** — sample its rendered colour from a capture
-  (`--sample`), add it to `PALETTE`, then add a waypoint target + `expect`
+* **Distinct colour, new object.** Sample its rendered colour from a capture
+  (`--sample`), add it to `PALETTE`, then add a waypoint target and `expect`
   entry. Keep it at least ~25 LAB from every existing entry or it joins a
   family and stops being individually detectable. Also add its box to
   `scene.py` or it can never be labelled for training.
-* **Same colour as something else** — you need geometry, not colour. That is
+* **Same colour as something else.** You need geometry, not colour. That is
   what `detect.py` does: project the expected position, measure colour in that
   window. Nothing to add to the palette.
-* **Real objects, real textures** — colour will not survive them. Train a
-  model instead; see the next section.
+* **Real objects, real textures.** Colour will not survive them. Train a model
+  instead; see the next section.
 
 ## Real object detection (YOLO)
 
 The proposal wants YOLO. Two facts decide how that actually works here:
 
 1. **The robot does not ship with YOLO.** HiWonder's own "object
-   classification" is structured-light depth plus a colour/`Lab` match — the
+   classification" is structured-light depth plus a colour/`Lab` match, the
    same idea as `classify.py`, no neural net. Stock Ultralytics weights are
    equally useless on this scene: `yolo26n.pt` on the kitchen proof frame
    reports *sports ball* for the apple, *cup* for the cup, and nothing else,
@@ -406,24 +424,24 @@ The proposal wants YOLO. Two facts decide how that actually works here:
    not downloaded.
 2. **The sim can label its own data.** Every object's exact box is in the
    world file, and a frame is only as good as the pose it was taken from. The
-   committed proof frames were captured after *driving*, and the controller
-   stopped ~6 cm / 5° off nominal — which moves boxes 30–40 px. Labelling
-   those with the nominal waypoint pose would quietly poison the dataset.
-   `gen_dataset.py` sidesteps this: it **teleports** the robot to an exact
-   pose, confirms the pose from Gazebo, captures, and only then projects.
+   committed proof frames were captured after driving, and the controller
+   stopped about 6 cm and 5 deg off nominal, which moves boxes 30 to 40 px.
+   Labelling those with the nominal waypoint pose would quietly poison the
+   dataset. `gen_dataset.py` sidesteps this: it **teleports** the robot to an
+   exact pose, confirms the pose from Gazebo, captures, and only then projects.
 
 ```bash
 # in the container, with ./sim/run.sh up
 python3 sim/nav/gen_dataset.py /tmp/dataset --per-object 20
-# -> 80 frames, ~12 classes, images/ + labels/ + data.yaml
+# -> 80 frames, 12 classes, images/ + labels/ + data.yaml
 ```
 
 The labels come from `scene.py` (a hand-checked transcription of the world
 file, verified against it by `test_state.py`) and `label.py` (projection).
-`gen_dataset.py` perturbs standoff, lateral offset, yaw and arm pitch per
-frame, so the model sees each object from many angles rather than one
-memorised view. Pose is read from `ign model -m robot -p`, **not** `/odom` —
-odom is wheel integration and does not see a teleport at all.
+`gen_dataset.py` perturbs the standoff position and yaw per frame, so the model
+sees each object from many angles rather than one memorised view. Pose is read
+from `ign model -m robot -p`, **not** `/odom`, because odom is wheel
+integration and does not see a teleport at all.
 
 Then train, on the PC with a GPU:
 
@@ -447,8 +465,8 @@ which is in use:
 | now | `palette` | family + colour confidence | works on the flat-shaded sim |
 | trained | `yolo` | class + box confidence | runs any `.pt`; `BackendUnavailable` if Ultralytics/weights are missing |
 
-Asking for `yolo` without weights raises rather than returning an empty list —
-"nothing here" and "no model installed" must never look the same to a decision
+Asking for `yolo` without weights raises instead of returning an empty list, so
+"nothing here" and "no model installed" never look the same to a decision
 model.
 
 `state.py` turns detections into the thing the proposal's pipeline actually
@@ -460,10 +478,16 @@ consumes (`CV -> updated state -> Laya/Qwen`), as JSON:
   "object_count": 4,
   "objects": [
     {"label": "plate", "possible": ["cup", "fork", "plate"],
-     "confidence": 1.0, "position": {"where": "centre", "up_down": "upper"}}
+     "confidence": 1.0,
+     "position": {"where": "centre", "up_down": "upper"},
+     "source": "palette"}
   ],
   "labels": ["apple", "cup", "fork", "plate"],
-  "summary": "in the kitchen: centre (cup or fork or plate), ..."
+  "expected": ["apple", "cup", "fork", "plate"],
+  "missing": [],
+  "summary": "in the kitchen: centre (cup or fork or plate), ...",
+  "source": "palette",
+  "at": "2026-12-11T16:49:25"
 }
 ```
 
@@ -474,13 +498,13 @@ Four deliberate choices:
 * ambiguity is carried as `possible` rather than collapsed to a guess, so the
   decision model can choose to ask a clarifying question;
 * a **discovery miss is reported, not swallowed**. Unsupervised detection can
-  lose an object that is genuinely there — at some standoffs the grey cup
-  merges into the grey wall, and `classify()` sees three where `detect.py`
-  verifies four because it is told where to look. If the state just listed
-  three, an LLM would conclude the cup was gone. So the scan passes its
-  waypoint's `expect` through and the state gains `missing`, counted per
-  family ("`cup|fork|plate` (1 of 3 not seen)") — honest about the count,
-  silent about *which* one, since that is a guess it cannot make;
+  lose an object that is genuinely there. At some standoffs the grey cup merges
+  into the grey wall, and `classify()` sees three where `detect.py` verifies
+  four because it is told where to look. If the state just listed three, an LLM
+  would conclude the cup was gone. So the scan passes its waypoint's `expect`
+  through and the state gains `missing`, counted per family
+  ("`cup|fork|plate` (1 of 3 not seen)"). That is honest about the count and
+  silent about which one, since that is a guess it cannot make;
 * the whole thing is written beside each scan as
   `captures/state_<stop>.json` so an external planner reads it without
   re-running CV.
@@ -494,18 +518,20 @@ python3 sim/nav/state.py frame.png --room kitchen --expect cup plate plate
 ### Where the CV runs
 
 The camera is just a ROS 2 topic, and the detector is just a subscriber, so
-nothing is "handed to the robot" — the same node runs anywhere that can see it:
+nothing is "handed to the robot". The same node runs anywhere that can see the
+topic:
 
 | | Topic | Notes |
 |---|---|---|
-| sim (Gazebo Fortress) | `/depth_cam/depth_cam` | rgb8, 640x400, ~26 Hz via `ros_gz_bridge` |
+| sim (Gazebo Fortress) | `/depth_cam/depth_cam` | rgb8, 640x400, ~32 Hz, bridged by `ros_gz_bridge` |
 | real robot (HiWonder stack) | `/depth_cam/rgb/image_raw` | plus `/depth_cam/depth/image_raw` |
 
-`snap.py --topic ...` and `room_nav`'s subscription are the only two places
-that name a topic, so pointing this at the real camera is that one change.
-Running the detector "onboard" (Jetson) versus on the PC does not change the
-code either: it is `cv2`/`numpy` and needs no GPU. A YOLO model is where that
-choice starts to matter, and it slots in behind the same two functions.
+The topic name appears in three places: `room_nav.py` subscribes to it,
+`snap.py` takes `--topic`, and `gen_dataset.py` takes `--topic`. Point those at
+the real camera and nothing else changes. Running the detector onboard (Jetson)
+versus on the PC does not change the code either: it is `cv2`/`numpy` and needs
+no GPU. A YOLO model is where that choice starts to matter, and it slots in
+behind the same two functions.
 
 ## Flash
 
@@ -514,23 +540,23 @@ choice starts to matter, and it slots in behind the same two functions.
 **Indicator LED (real hardware).** The controller board has addressable LEDs on
 `/ros_robot_controller/set_led` (`LedState`: `id, on_time, off_time, repeat`).
 That is the only light the robot physically has. It is a status indicator on
-the chassis — it does not illuminate the scene or help the camera:
+the chassis, so it does not illuminate the scene or help the camera:
 
 ```bash
 python3 sim/nav/flash.py on --led --pose 0 0 0   # pulse the real LED
 ```
 
 **Scene illumination (simulation).** `sim/nav/flash.py` drives Gazebo's
-`light_config` service to add a light above the camera. Be aware of a measured
-limitation on this stack — **Gazebo Fortress 6.18**:
+`light_config` service to add a light above the camera. There is a measured
+limitation on this stack, **Gazebo Fortress 6.18**:
 
-* a light *created at runtime* is accepted by the service (`data: true`) but
-  does **not** change the rendered camera image: `diffuse` up to 20 at a 1 m
-  standoff produced a <1 grey-level change, far below the ~40 needed to be
-  visible;
-* editing the *declared* `sun` light does reach the sensor, but not reliably
+* a light created at runtime is accepted by the service (`data: true`) but does
+  **not** change the rendered camera image: `diffuse` up to 20 at a 1 m
+  standoff produced a change of less than one grey level, far below the ~40
+  needed to be visible;
+* editing the declared `sun` light does reach the sensor, but not reliably
   per-frame;
-* the world's `<ambient>` is 1.0 1.0 1.0, which saturates the scene — nothing
+* the world's `<ambient>` is 1.0 1.0 1.0, which saturates the scene, so nothing
   can add brightness on top of it.
 
 So the flash is honest about being a no-op for pixels:
@@ -541,50 +567,50 @@ python3 sim/nav/flash.py check
 ```
 
 `flash_on()` still reports `ok` (the command was accepted) and
-`flash_effective()` tells the truth; `room_nav` only bothers with the scene
+`flash_effective()` tells the truth. `room_nav` only bothers with the scene
 light when `SIM_FLASH_WORKS=1` is set, so set that if you port this to a
 renderer where lights do work. The `f` command is there to prove the plumbing
 end-to-end.
 
 **Consequence for vision:** the detector must work under the ambient light that
-is already in the world. It does — the palette is calibrated against rendered
-frames, not against a flash-lit exposure.
+is already in the world. It does, because the palette is calibrated against
+rendered frames, not against a flash-lit exposure.
 
 ## Taking this to the real robot
 
 The 0.45 m envelope is an **upper bound**, not the only rule. Two limits stack:
 
 1. **Top.** The camera tops out at 0.569 m and, at the scan pose, its top edge
-   only reaches ~1.3 deg above horizontal. Anything above ~0.45 m on a surface
-   is at risk of being cut off, so keep object tops under it.
+   only reaches about 1.3 deg above horizontal. Anything above ~0.45 m on a
+   surface is at risk of being cut off, so keep object tops under it.
 2. **Bottom.** At the scan pose the camera is pitched 18.5 deg down with a
    39.7 deg vertical field of view, so the frame's bottom edge is 38 deg below
    horizontal. An object sitting on a surface **lower than about 0.25 m** tends
    to fall below the bottom of the frame at these standoffs, or be hidden by
-   the near edge of the table/couch.
+   the near edge of the table or couch.
 
 So the usable band on a real surface is roughly **0.25 m to 0.45 m above the
-floor**. A table at 0.30 m with items 0.05-0.15 m tall lands inside it. If your
-real furniture is standard height (a dining table at 0.75 m), either raise the
-arm, stand further back, or drop the assumption and re-derive the waypoints
-with `geometry.py` — the maths is the same, only `CAM_HEIGHT`/`CAM_PITCH_DOWN`
-change.
+floor**. A table at 0.30 m with items 0.05 to 0.15 m tall lands inside it. If
+your real furniture is standard height (a dining table at 0.75 m), either raise
+the arm, stand further back, or drop the assumption and re-derive the waypoints
+with `geometry.py`. The maths is the same; only `CAM_HEIGHT` and
+`CAM_PITCH_DOWN` change.
 
 Practical differences from the sim:
 
 * **Static vs dynamic.** Scene models are `static`, so bumping a chair stops
-  the robot. Real objects get pushed and knocked over. Check the frame is
-  still right after a bump — that is exactly what the `s` command is for.
-* **Lens and lighting.** Sim objects are flat-shaded saturated primaries.
-  Real ones are not. Palette colour matching will not survive them — that is
-  the point to swap in a learned detector (see [what it cannot
+  the robot. Real objects get pushed and knocked over. Check the frame is still
+  right after a bump; that is exactly what the `s` command is for.
+* **Lens and lighting.** Sim objects are flat-shaded saturated primaries. Real
+  ones are not. Palette colour matching will not survive them, which is the
+  point to swap in a learned detector (see [what it cannot
   do](#what-it-cannot-do-and-why)). The pixel sizes above are the ceiling of
   what the camera resolves, not the expected accuracy.
 * **What "the robot has onboard CV" means here.** The HiWonder examples
-  (object classification, colour sorting, hand tracking) run on the Jetson
-  from the same Dabai camera topic and are colour/Lab based, not a trained
-  network. So a palette classifier is a fair stand-in, and the topic is the
-  contract: anything that subscribes to it can be this project's detector.
+  (object classification, colour sorting, hand tracking) run on the Jetson from
+  the same Dabai camera topic and are colour/Lab based, not a trained network.
+  So a palette classifier is a fair stand-in, and the topic is the contract:
+  anything that subscribes to it can be this project's detector.
 * **Odom drift.** `drive_to` closes the loop on `/odom` only. It re-squares to
   the target heading at each stop, so small drift is absorbed, but a long
   real-world run wants wheel odometry calibrated or Nav2 behind the same
@@ -594,8 +620,8 @@ Practical differences from the sim:
 
 * **Shadows are disabled** on the sun (`cast_shadows=false`). With them on, the
   low camera angle produced heavy moiré across the whole floor.
-* **Floor tiles** sit at z = 0.0015 with 0.002 thickness. Thicker tiles
-  z-fight with `ground_plane` and shimmer.
+* **Floor tiles** sit at z = 0.0015 with 0.002 thickness. Thicker tiles z-fight
+  with `ground_plane` and shimmer.
 * The scene is `static`: nothing falls over or gets pushed. Drive into a chair
   and the robot stops; it will not move the chair.
 * Chairs live on the table's long sides. Placed on the ends they blocked the
