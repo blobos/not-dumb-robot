@@ -22,6 +22,7 @@ and it has no map/AMCL dependency to get wrong. Swap in Nav2 later if the
 layout gets complicated; the waypoints stay the same.
 """
 
+import json
 import math
 import os
 import queue
@@ -34,6 +35,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import detect as detector  # noqa: E402
 import flash  # noqa: E402
+import state as world_state  # noqa: E402
 import waypoints as wp  # noqa: E402
 
 import numpy as np
@@ -42,7 +44,7 @@ from geometry_msgs.msg import Twist
 from nav_msgs.msg import Odometry
 from PIL import Image as PILImage
 from rclpy.node import Node
-from sensor_msgs.msg import Image
+from sensor_msgs.msg import Image, JointState
 from std_msgs.msg import String
 from trajectory_msgs.msg import JointTrajectory, JointTrajectoryPoint
 
@@ -75,7 +77,10 @@ class RoomNav(Node):
         self.cmd = self.create_publisher(Twist, '/controller/cmd_vel', 10)
         self.arm = self.create_publisher(
             JointTrajectory, '/arm_controller/joint_trajectory', 10)
+        self.joints = None
         self.create_subscription(Odometry, '/odom', self._on_odom, 10)
+        self.create_subscription(
+            JointState, '/joint_states', self._on_joints, 10)
         self.create_subscription(Image, '/depth_cam/depth_cam',
                                  self._on_image, 10)
         self.request_sub = self.create_subscription(
@@ -89,6 +94,11 @@ class RoomNav(Node):
     def _on_odom(self, msg):
         p = msg.pose.pose.position
         self.pose = (p.x, p.y, yaw_of(msg.pose.pose.orientation))
+
+    def _on_joints(self, msg):
+        by_name = dict(zip(msg.name, msg.position))
+        if all(n in by_name for n in wp.ARM_JOINTS):
+            self.joints = [float(by_name[n]) for n in wp.ARM_JOINTS]
 
     def _on_image(self, msg):
         self.img = np.frombuffer(bytes(msg.data), np.uint8).reshape(
@@ -111,7 +121,15 @@ class RoomNav(Node):
         return False
 
     # ------------------------------------------------------------------- arm
-    def set_arm(self, pose, settle=3.0):
+    def set_arm(self, pose, settle=1.0, timeout=15.0, tol=0.06):
+        """Move the arm and *wait until it is actually there*.
+
+        A fixed sleep is not enough and the failure is nasty: the trajectory
+        takes ~2 s to execute, so sampling after 3 s from a cold start catches
+        a camera still moving. The frames then look plausible - objects
+        visible, just higher in frame than the geometry predicts - and the
+        only symptom is that verification misses what state.py finds.
+        """
         traj = JointTrajectory()
         traj.joint_names = list(wp.ARM_JOINTS)
         point = JointTrajectoryPoint()
@@ -122,6 +140,21 @@ class RoomNav(Node):
         for _ in range(8):
             self.arm.publish(traj)
             self.spin(0.1)
+
+        want = [float(pose[n]) for n in wp.ARM_JOINTS]
+        end = time.time() + timeout
+        while time.time() < end and rclpy.ok():
+            self.spin(0.1)
+            now = self.joints
+            if now is None:
+                continue
+            err = max(abs(now[i] - want[i]) for i in range(len(want)))
+            if err <= tol:
+                break
+        else:
+            self.get_logger().warn('arm did not reach %s within %.0fs - the '
+                                   'frame may be captured mid-move'
+                                   % (want, timeout))
         self.spin(settle)
 
     # -------------------------------------------------------------- driving
@@ -211,10 +244,36 @@ class RoomNav(Node):
             if waypoint and waypoint in wp.WAYPOINTS:
                 results = detector.verify_frame(self.img, waypoint, self.pose)
                 print(detector.summarise(results))
+            # The world state a decision model consumes, written beside the
+            # frame so an external planner can read it without re-running CV.
+            known = waypoint in wp.WAYPOINTS
+            room = wp.WAYPOINTS[waypoint]['room'] if known else None
+            # Pass the waypoint's expectation through so a discovery miss is
+            # reported as "expected but not seen" rather than as absence.
+            expect = wp.WAYPOINTS[waypoint]['expect'] if known else None
+            self.publish_state(
+                label, world_state.build(self.img, room=room, expect=expect))
             return path
         finally:
             if not was_on:
                 self._flash(False)
+
+    def publish_state(self, label, st):
+        """Print the state and write it beside the frame as JSON.
+
+        The proposal's pipeline is CV -> updated state -> Laya/Qwen, and the
+        state is overwritten each inspection. Writing one JSON file per scan
+        (same stem as the PNG) keeps that contract without this node having to
+        know anything about the decision model.
+        """
+        print(world_state.prompt(st))
+        path = os.path.join(self.out_dir, 'state_%s.json' % label)
+        try:
+            with open(path, 'w') as f:
+                json.dump(st, f, indent=2)
+            print('  state -> %s' % path)
+        except OSError as exc:
+            print('  could not write %s: %s' % (path, exc))
 
     # -------------------------------------------------------------- commands
     def do_stop(self, name):

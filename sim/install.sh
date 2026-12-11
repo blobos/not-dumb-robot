@@ -23,6 +23,9 @@ docker cp "$HERE/nav/." "$CONTAINER:$PKG/nav/"
 docker exec "$CONTAINER" mkdir -p "$PKG/captures"
 docker cp "$HERE/captures/." "$CONTAINER:$PKG/captures/"
 
+# test_state.py checks scene.py against the world file, which sits one level
+# up from nav/ in exactly the same relative place.
+
 # colcon --symlink-install proxies each file through build/ then install/
 docker exec "$CONTAINER" bash -lc "
   ln -sfn $PKG/worlds/home_3areas.sdf $WS/build/robot_gazebo/worlds/home_3areas.sdf

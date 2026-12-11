@@ -5,3 +5,8 @@ __pycache__/
 # (nav_scan_*.png) are fixtures the tests depend on.
 sim/captures/scan_*.png
 sim/captures/snap*.png
+sim/captures/state_*.json
+
+# Trained weights and generated datasets are build artefacts, not source.
+*.pt
+sim/datasets/

@@ -287,7 +287,7 @@ $ CAPTURE_DIR=/tmp/final python3 sim/nav/room_nav.py 2
 Verified on all four proof frames: 14/14 objects, and a mismatched
 frame/waypoint pair correctly reports misses rather than false positives.
 
-### How it works, and why not YOLO yet
+### How verification works, and why not YOLO here
 
 The waypoints already know what is on each surface (`expect=[...]` in
 `sim/nav/waypoints.py`), and are chosen so the whole surface is in one frame.
@@ -311,10 +311,10 @@ pose)` rather than trusting the nominal waypoint: a 0.5 m lateral error makes
 the check fail, which `test_detect.py` asserts.
 
 **Swapping in YOLO.** `verify_frame(img_rgb, key, pose=None)` returning
-`list[dict]` of `{name, found, frac, centre, offset, bbox}` is the seam. A real
-detector drops in behind that same signature — the rest of the node (`scan`,
-`summarise`, the CLI) does not change. Do that when you move to real objects
-with real textures; the colour palette approach would not survive them.
+`list[dict]` of `{name, found, frac, centre, offset, bbox}` is the seam for the
+*verification* path. For the discovery path `detector.py` already has both
+backends behind one call — see [Real object detection](#real-object-detection-yolo).
+Colour will not survive real textures, which is what that section is for.
 
 Tests need `cv2`, so run them inside the container (the project sources
 `sim/captures` alongside `nav/` for exactly this):
@@ -323,8 +323,9 @@ Tests need `cv2`, so run them inside the container (the project sources
 docker exec jetrover_humble_dev bash -lc '
   source /root/ros2_ws/install/setup.bash
   cd /root/ros2_ws/src/robot_gazebo/nav
-  python3 -m pytest test_detect.py test_geometry.py test_classify.py -q'
-# 27 passed
+  python3 -m pytest test_detect.py test_geometry.py test_classify.py \
+    test_state.py -q'
+# 51 passed, 1 skipped (52 passed with the ROS env sourced)
 ```
 
 ## Vision without a waypoint: what is in this picture
@@ -384,14 +385,111 @@ today. There are no training images: the colour is the whole classifier.
 * **Distinct colour, new object** — sample its rendered colour from a capture
   (`--sample`), add it to `PALETTE`, then add a waypoint target + `expect`
   entry. Keep it at least ~25 LAB from every existing entry or it joins a
-  family and stops being individually detectable.
+  family and stops being individually detectable. Also add its box to
+  `scene.py` or it can never be labelled for training.
 * **Same colour as something else** — you need geometry, not colour. That is
   what `detect.py` does: project the expected position, measure colour in that
   window. Nothing to add to the palette.
-* **Real objects, real textures** — colour will not survive them. This is where
-  YOLO goes, and *that* is where labelled images are needed. The seam is
-  `verify_frame(img_rgb, key, pose=None)`; `classify()` is the same seam for
-  the waypoint-free path.
+* **Real objects, real textures** — colour will not survive them. Train a
+  model instead; see the next section.
+
+## Real object detection (YOLO)
+
+The proposal wants YOLO. Two facts decide how that actually works here:
+
+1. **The robot does not ship with YOLO.** HiWonder's own "object
+   classification" is structured-light depth plus a colour/`Lab` match — the
+   same idea as `classify.py`, no neural net. Stock Ultralytics weights are
+   equally useless on this scene: `yolo26n.pt` on the kitchen proof frame
+   reports *sports ball* for the apple, *cup* for the cup, and nothing else,
+   because flat-shaded primitives are not COCO. So a model has to be trained,
+   not downloaded.
+2. **The sim can label its own data.** Every object's exact box is in the
+   world file, and a frame is only as good as the pose it was taken from. The
+   committed proof frames were captured after *driving*, and the controller
+   stopped ~6 cm / 5° off nominal — which moves boxes 30–40 px. Labelling
+   those with the nominal waypoint pose would quietly poison the dataset.
+   `gen_dataset.py` sidesteps this: it **teleports** the robot to an exact
+   pose, confirms the pose from Gazebo, captures, and only then projects.
+
+```bash
+# in the container, with ./sim/run.sh up
+python3 sim/nav/gen_dataset.py /tmp/dataset --per-object 20
+# -> 80 frames, ~12 classes, images/ + labels/ + data.yaml
+```
+
+The labels come from `scene.py` (a hand-checked transcription of the world
+file, verified against it by `test_state.py`) and `label.py` (projection).
+`gen_dataset.py` perturbs standoff, lateral offset, yaw and arm pitch per
+frame, so the model sees each object from many angles rather than one
+memorised view. Pose is read from `ign model -m robot -p`, **not** `/odom` —
+odom is wheel integration and does not see a teleport at all.
+
+Then train, on the PC with a GPU:
+
+```bash
+yolo train data=/tmp/dataset/data.yaml model=yolo26n.pt epochs=100 imgsz=640
+```
+
+and point the robot at the result:
+
+```bash
+./sim/drive.sh snap --backend yolo --weights best.pt --state
+```
+
+### The two backends and the state object
+
+`detector.py` gives both approaches one interface, so the caller never cares
+which is in use:
+
+| | backend | Returns | Status |
+|---|---|---|---|
+| now | `palette` | family + colour confidence | works on the flat-shaded sim |
+| trained | `yolo` | class + box confidence | runs any `.pt`; `BackendUnavailable` if Ultralytics/weights are missing |
+
+Asking for `yolo` without weights raises rather than returning an empty list —
+"nothing here" and "no model installed" must never look the same to a decision
+model.
+
+`state.py` turns detections into the thing the proposal's pipeline actually
+consumes (`CV -> updated state -> Laya/Qwen`), as JSON:
+
+```json
+{
+  "room": "kitchen",
+  "object_count": 4,
+  "objects": [
+    {"label": "plate", "possible": ["cup", "fork", "plate"],
+     "confidence": 1.0, "position": {"where": "centre", "up_down": "upper"}}
+  ],
+  "labels": ["apple", "cup", "fork", "plate"],
+  "summary": "in the kitchen: centre (cup or fork or plate), ..."
+}
+```
+
+Four deliberate choices:
+
+* consumers get labels and a coarse *where* (left / centre / right, upper /
+  lower), never pixel coordinates, which mean nothing in a prompt;
+* ambiguity is carried as `possible` rather than collapsed to a guess, so the
+  decision model can choose to ask a clarifying question;
+* a **discovery miss is reported, not swallowed**. Unsupervised detection can
+  lose an object that is genuinely there — at some standoffs the grey cup
+  merges into the grey wall, and `classify()` sees three where `detect.py`
+  verifies four because it is told where to look. If the state just listed
+  three, an LLM would conclude the cup was gone. So the scan passes its
+  waypoint's `expect` through and the state gains `missing`, counted per
+  family ("`cup|fork|plate` (1 of 3 not seen)") — honest about the count,
+  silent about *which* one, since that is a guess it cannot make;
+* the whole thing is written beside each scan as
+  `captures/state_<stop>.json` so an external planner reads it without
+  re-running CV.
+
+```bash
+python3 sim/nav/state.py frame.png --room kitchen          # prose
+python3 sim/nav/state.py frame.png --room kitchen --json   # JSON
+python3 sim/nav/state.py frame.png --room kitchen --expect cup plate plate
+```
 
 ### Where the CV runs
 

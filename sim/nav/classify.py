@@ -48,6 +48,29 @@ def _lab(rgb):
     return d._lab(rgb)
 
 
+def _same_object(a, b):
+    """True when two blobs are two views of one object.
+
+    Mask overlap is *not* a valid test within a family: the palette entries
+    there are disjoint by construction (a pixel cannot be closer than
+    ``SEG_TOL`` to two colours that are 25 LAB apart), so a plate lit unevenly
+    yields a bright top blob and a dimmer side blob that never share a pixel
+    yet are the same plate. Bounding-box containment is the honest test - one
+    blob's centre inside the other's box, or heavy box overlap.
+    """
+    ax0, ay0, ax1, ay1 = a['bbox']
+    bx0, by0, bx1, by1 = b['bbox']
+    acx, acy = a['centre']
+    bcx, bcy = b['centre']
+    inside = (bx0 <= acx <= bx1 and by0 <= acy <= by1) or (
+        ax0 <= bcx <= ax1 and ay0 <= bcy <= ay1)
+    ix = max(0, min(ax1, bx1) - max(ax0, bx0))
+    iy = max(0, min(ay1, by1) - max(ay0, by0))
+    inter = ix * iy
+    union = ((ax1 - ax0) * (ay1 - ay0) + (bx1 - bx0) * (by1 - by0) - inter)
+    return inside or (union > 0 and inter / float(union) > 0.5)
+
+
 def families(palette, tol=GROUP_TOL):
     """Map each label to the tuple of labels it is indistinguishable from."""
     names = list(palette)
@@ -78,19 +101,26 @@ def families(palette, tol=GROUP_TOL):
     return out
 
 
+def _touches_edge(x, y, bw, bh, w, h):
+    return x <= 1 or y <= 1 or x + bw >= w - 1 or y + bh >= h - 1
+
+
 def _is_surface(x, y, bw, bh, w, h, fill):
     """Background, not an object.
 
-    An object can touch the frame edge (the TV fills the top of its frame) but
-    it is still compact. A blob that runs along an edge and is either wider
-    than most of the frame or visibly sparse is a wall, floor or table top
-    bleeding into the object's colour.
+    Two separate ideas, and conflating them loses the TV - which is a large
+    object that happens to fill most of its frame:
+
+    * big *and* reaching the frame edge is a wall, floor or table top bleeding
+      into the object's colour (size alone is not enough - the TV is 43% of
+      its frame and is a perfectly real object);
+    * reaching an edge *and* being sparse is a smear along that edge.
     """
-    touches = x <= 1 or y <= 1 or x + bw >= w - 1 or y + bh >= h - 1
-    if not touches:
+    if not _touches_edge(x, y, bw, bh, w, h):
         return False
-    return (bw > EDGE_BAND * w or bh > EDGE_BAND * h
-            or fill < EDGE_MIN_FILL)
+    if bw > EDGE_BAND * w or bh > EDGE_BAND * h:
+        return fill < EDGE_MIN_FILL or bw >= 0.98 * w or bh >= 0.98 * h
+    return fill < EDGE_MIN_FILL
 
 
 def classify(img_rgb, palette=None, tol=SEG_TOL, min_area=MIN_AREA,
@@ -124,7 +154,10 @@ def classify(img_rgb, palette=None, tol=SEG_TOL, min_area=MIN_AREA,
         n_comp, lbl, stats, cents = cv2.connectedComponentsWithStats(mask, 8)
         for j in range(1, n_comp):
             x, y, bw, bh, area = stats[j]
-            if area < min_area or area > max_frac * w * h:
+            if area < min_area:
+                continue
+            big = area > max_frac * w * h
+            if big and _touches_edge(x, y, bw, bh, w, h):
                 continue
             if bw < MIN_SIDE or bh < MIN_SIDE:
                 continue
@@ -151,10 +184,7 @@ def classify(img_rgb, palette=None, tol=SEG_TOL, min_area=MIN_AREA,
     for cand in found:
         duplicate = False
         for other in kept:
-            if cand['family'] != other['family']:
-                continue
-            overlap = np.count_nonzero(cand['mask'] & other['mask'])
-            if overlap > 0.3 * min(cand['area'], other['area']):
+            if cand['family'] == other['family'] and _same_object(cand, other):
                 duplicate = True
                 break
         if not duplicate:

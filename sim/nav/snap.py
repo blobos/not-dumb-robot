@@ -22,6 +22,7 @@ or just run ``room_nav.py`` and use its menu; this tool does not move anything.
 """
 
 import argparse
+import json
 import os
 import sys
 import time
@@ -36,6 +37,8 @@ from sensor_msgs.msg import Image
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import classify as classifier  # noqa: E402
+import detector  # noqa: E402
+import state as world_state  # noqa: E402
 
 
 class Snapper(Node):
@@ -66,6 +69,18 @@ class Snapper(Node):
         return self.img
 
 
+def _draw_dets(img_rgb, dets):
+    """Annotated copy for the non-palette backends."""
+    out = cv2.cvtColor(img_rgb, cv2.COLOR_RGB2BGR).copy()
+    for d in dets:
+        x0, y0, x1, y1 = d.bbox
+        cv2.rectangle(out, (x0, y0), (x1, y1), (0, 200, 0), 2)
+        cv2.putText(out, '%s %.2f' % (d.label, d.confidence),
+                    (x0, max(12, y0 - 4)), cv2.FONT_HERSHEY_SIMPLEX, 0.45,
+                    (0, 200, 0), 1, cv2.LINE_AA)
+    return out
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument('--out', help='where to write the PNG')
@@ -79,6 +94,13 @@ def main(argv=None):
     ap.add_argument('--labels',
                     help='JSON {"name": [r, g, b]} to add to the palette')
     ap.add_argument('--draw', help='also write an annotated copy here')
+    ap.add_argument('--room', help='label the state with this room name')
+    ap.add_argument('--backend', default='palette',
+                    choices=('palette', 'yolo'),
+                    help='detector to use (default palette)')
+    ap.add_argument('--weights', help='.pt file for --backend yolo')
+    ap.add_argument('--state', nargs='?', const='',
+                    help='also print the JSON state an LLM consumes')
     args = ap.parse_args(argv)
 
     out_dir = os.environ.get('CAPTURE_DIR') or os.path.join(HERE, '..',
@@ -106,11 +128,38 @@ def main(argv=None):
     palette = classifier.d.PALETTE
     if args.labels:
         palette = classifier.merge_labels(palette, args.labels)
-    found = classifier.classify(img, palette)
-    print(classifier.summarise(found, args.expect, palette))
+
+    try:
+        dets = detector.detect(img, backend=args.backend, palette=palette,
+                               weights=args.weights)
+    except detector.BackendUnavailable as exc:
+        print('backend %r unavailable: %s' % (args.backend, exc))
+        return 3
+
+    if args.backend == 'palette':
+        # Palette reporting keeps the family wording and the --expect check,
+        # which is what the waypoint verification already speaks.
+        print(classifier.summarise(classifier.classify(img, palette),
+                                   args.expect, palette))
+    else:
+        for d in dets:
+            print('  %-18s %.2f  %s' % (d.label, d.confidence, d.bbox))
+
+    if args.state is not None:
+        st = world_state.build(img, room=args.room, detections=dets)
+        path = args.state or os.path.join(out_dir, 'state_snap.json')
+        with open(path, 'w') as f:
+            json.dump(st, f, indent=2)
+        print(world_state.prompt(st))
+        print('  state -> %s' % path)
+
     if args.draw:
-        cv2.imwrite(args.draw,
-                    classifier.draw(img, found, args.expect, palette))
+        if args.backend == 'palette':
+            annotated = classifier.draw(img, classifier.classify(img, palette),
+                                        args.expect, palette)
+        else:
+            annotated = _draw_dets(img, dets)
+        cv2.imwrite(args.draw, annotated)
         print('  wrote %s' % args.draw)
     return 0
 
