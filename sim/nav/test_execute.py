@@ -43,7 +43,14 @@ def _recorder(scan_rc=0, scan_stdout='', topic_info=None):
         if 'topic list' in cmd:
             return _proc(argv, 0, stdout='/depth_cam/depth_cam\n')
         if 'cat ' in cmd:
-            return _proc(argv, 0, stdout=json.dumps(STATE))
+            # file-aware: only state files offered via scan_stdout exist,
+            # so an expected-but-unwritten scan is a real miss, not STATE.
+            import os.path as _p
+            base = _p.basename(cmd.rsplit('cat ', 1)[1].strip())
+            if ('state_%s.json' % 'kitchen') == base and \
+                    'state_kitchen.json' in scan_stdout:
+                return _proc(argv, 0, stdout=json.dumps(STATE))
+            return _proc(argv, 1, stderr='No such file or directory')
         if 'room_nav.py' in cmd:
             return _proc(argv, scan_rc, stdout=scan_stdout)
         return _proc(argv, 0, stdout='')
@@ -216,4 +223,182 @@ def test_cli_check_subscriber_no_listener(monkeypatch, capsys):
                         _raise(execute.NoSubscriberError('nothing is listening')))
     assert execute._main(['--check-subscriber']) == 1
     assert 'nothing is listening' in capsys.readouterr().out
+
+
+# ---------------------------------------------- multi-scan stops (living)
+#
+# Docker-free: a tmp_path dir plays the container scratch dir. The fake
+# writes state files as the fake scan "visits" each waypoint, so file
+# arrival order, late arrival, and timeout salvage are exercised for real.
+
+LIVING = dict(intent='inspect', args=dict(room='living'), command='3',
+              unsupported=False)
+BASE = dict(intent='inspect', args=dict(room='base'), command='1',
+            unsupported=False)
+COUCH = dict(room='living', objects=[dict(label='remote')],
+             summary='on the couch')
+TV = dict(room='living', objects=[dict(label='tv')], summary='at the tv')
+
+
+def _scratch_fake(tmp_path, scan_rc=0, late_tv=False, couch_only=False,
+                  announce=True):
+    """Fake subprocess.run backed by real files under tmp_path."""
+    calls = []
+    tv_reads = {'n': 0}
+
+    def write(name, state):
+        (tmp_path / name).write_text(json.dumps(state))
+
+    def fake(argv, **kw):
+        calls.append((list(argv), kw))
+        cmd = argv[-1]
+        if 'topic list' in cmd:
+            return _proc(argv, 0, stdout='/depth_cam/depth_cam\n')
+        if 'rm -rf' in cmd:
+            for p in tmp_path.glob('state_*.json'):
+                p.unlink()
+            return _proc(argv, 0)
+        if 'cat ' in cmd:
+            name = os.path.basename(cmd.rsplit('cat ', 1)[1].strip())
+            if late_tv and name == 'state_living_tv.json':
+                tv_reads['n'] += 1
+                if tv_reads['n'] < 3:
+                    return _proc(argv, 1, stderr='No such file')
+                write(name, TV)
+            path = tmp_path / name
+            if not path.exists():
+                return _proc(argv, 1, stderr='No such file')
+            return _proc(argv, 0, stdout=path.read_text())
+        if 'room_nav.py' in cmd:
+            out = ''
+            write('state_living_couch.json', COUCH)
+            if announce:
+                out += '  state -> /tmp/loop_captures/state_living_couch.json\n'
+            if not couch_only:
+                if not late_tv:
+                    write('state_living_tv.json', TV)
+                if announce:
+                    out += ('  state -> /tmp/loop_captures/'
+                            'state_living_tv.json\n')
+            return _proc(argv, scan_rc, stdout=out, stderr='hang\n')
+        return _proc(argv, 0)
+
+    return calls, fake
+
+
+@pytest.fixture()
+def scratch(monkeypatch, tmp_path):
+    monkeypatch.setattr(execute, 'SCRATCH_DIR', str(tmp_path))
+    monkeypatch.setattr(execute, '_STATE_RETRY_SECS', 0)
+    monkeypatch.setattr(execute, 'sim_running',
+                        lambda container=None: True)
+
+
+def test_expected_state_names_derived_from_waypoints():
+    import waypoints
+    assert execute.expected_state_names(LIVING) == [
+        'state_%s.json' % k for k in waypoints.routes('living')]
+    assert execute.expected_state_names(RESOLVED) == ['state_kitchen.json']
+    assert execute.expected_state_names(dict(BASE)) == ['state_base.json']
+    # token-only caller: inverted via actions.to_command, no copied table
+    assert execute.expected_state_names(
+        dict(intent='inspect', args={}, command='3')) == [
+            'state_living_couch.json', 'state_living_tv.json']
+    # bare 's': no exact expectation exists (see execute docstring)
+    assert execute.expected_state_names(
+        dict(intent='inspect', args={}, command='s')) == []
+
+
+def test_living_returns_both_scans_in_scan_order(monkeypatch, scratch,
+                                                 tmp_path):
+    calls, fake = _scratch_fake(tmp_path)
+    monkeypatch.setattr(execute.subprocess, 'run', fake)
+    result = execute.run(LIVING, timeout=5)
+    assert result['states'] == [COUCH, TV]
+    assert result['objects'] == TV['objects']  # bare state is still newest
+    assert 'partial' not in result
+    assert execute.run.last_error is None
+
+
+def test_living_second_file_arriving_late_is_collected(
+        monkeypatch, scratch, tmp_path):
+    calls, fake = _scratch_fake(tmp_path, late_tv=True)
+    monkeypatch.setattr(execute.subprocess, 'run', fake)
+    result = execute.run(LIVING, timeout=5)
+    assert result['states'] == [COUCH, TV]
+    assert 'partial' not in result
+
+
+def test_living_timeout_with_only_first_scan_is_partial(
+        monkeypatch, scratch, tmp_path):
+    calls, fake = _scratch_fake(tmp_path, scan_rc=124, couch_only=True)
+    monkeypatch.setattr(execute.subprocess, 'run', fake)
+    result = execute.run(LIVING, timeout=5)
+    assert result['states'] == [COUCH]
+    assert result['partial'] is True
+    assert 'partial' in execute.run.last_error
+    assert '1 of 2 scans' in execute.run.last_error
+    assert 'timed out' in execute.run.last_error
+
+
+def test_living_finished_but_second_unreadable_is_partial(
+        monkeypatch, scratch, tmp_path):
+    calls, fake = _scratch_fake(tmp_path, couch_only=True)
+    monkeypatch.setattr(execute.subprocess, 'run', fake)
+    result = execute.run(LIVING, timeout=5)
+    assert result['states'] == [COUCH]
+    assert result['partial'] is True
+    assert '1 of 2 scans' in execute.run.last_error
+
+
+def test_single_scan_tokens_unchanged(monkeypatch, scratch, tmp_path):
+    # kitchen (2): bare state exactly as before, no added keys
+    calls, fake = _recorder(
+        scan_stdout='  state -> /tmp/loop_captures/state_kitchen.json\n')
+    monkeypatch.setattr(execute.subprocess, 'run', fake)
+    assert execute.run(RESOLVED, timeout=5) == STATE
+    assert execute.run.last_error is None
+    # base (1): same contract via the tmp scratch fake
+    (tmp_path / 'state_base.json').write_text(json.dumps(STATE))
+
+    def fake_base(argv, **kw):
+        cmd = argv[-1]
+        if 'topic list' in cmd:
+            return _proc(argv, 0, stdout='/depth_cam/depth_cam\n')
+        if 'cat ' in cmd:
+            return _proc(argv, 0,
+                         stdout=(tmp_path / 'state_base.json').read_text())
+        if 'room_nav.py' in cmd:
+            return _proc(argv, 0, stdout=(
+                '  state -> /tmp/loop_captures/state_base.json\n'))
+        return _proc(argv, 0)
+
+    monkeypatch.setattr(execute.subprocess, 'run', fake_base)
+    assert execute.run(BASE, timeout=5) == STATE
+
+
+def test_loop_accepts_multi_scan_result(monkeypatch, scratch, tmp_path):
+    import loop
+    calls, fake = _scratch_fake(tmp_path)
+    monkeypatch.setattr(execute.subprocess, 'run', fake)
+    result = loop.step('look in the living room', executor=execute.run,
+                       agent=_FakeAgent())
+    assert result['state']['states'] == [COUCH, TV]
+    assert result['next'] != 'error'
+
+
+class _FakeAgent(object):
+    """Minimal Laya stand-in (resolve's predict contract): inspect living."""
+
+    def predict(self, text, questions, **kwargs):
+        def choice(label, probs):
+            return dict(type='choice', choice=label, probabilities=probs,
+                        answer_confidence=probs[label], route='auto',
+                        prediction_set=[label], abstain=False)
+
+        return dict(
+            answers=dict(
+                action=choice('inspect', {'inspect': 0.9, 'chat': 0.05}),
+                room=choice('living', {'living': 0.9, 'base': 0.1})),
+            usage={}, model='fake-laya')
 

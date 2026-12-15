@@ -71,7 +71,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 __all__ = [
-    'run', 'sim_running', 'docker_exec',
+    'run', 'sim_running', 'docker_exec', 'expected_state_names',
     'ExecutorError', 'ExecutorTimeoutError', 'NoSubscriberError',
     'DEFAULT_CONTAINER', 'REQUEST_TOPIC', 'DEFAULT_TIMEOUT',
     'build_pub_command', 'subscriber_count', 'require_subscriber',
@@ -97,6 +97,11 @@ KILL_GRACE = 2
 # for `docker exec` startup. Bounds the host even if the container-side
 # timeout is missing/hung; the in-container wrapper is the orphan guarantee.
 _HOST_SLACK = 15
+# A state file can lag its `state ->` stdout line by a beat (flush, container
+# fs sync). Bounded retries for a *named, expected* file only - completion is
+# still the expected set, never "quiet for N seconds, assume done".
+_STATE_RETRIES = 5
+_STATE_RETRY_SECS = 0.2
 
 _ROS_SETUP = ('source /opt/ros/humble/setup.bash && '
               'source /root/ros2_ws/install/setup.bash')
@@ -289,6 +294,113 @@ def _load_state(container, name, timeout=30):
         return None
 
 
+def _stop_of(resolved):
+    """Operator-facing stop for *resolved*, or None when unknowable here.
+
+    ``args.room`` is authoritative (``resolve`` filled it from the slot
+    question over ``actions.ROOM_SLOTS`` == ``waypoints.STOPS`` keys). A
+    caller that built its own dict may carry only the room_nav token, so
+    fall back to inverting ``actions.to_command`` over the STOPS keys -
+    still reusing waypoints/actions as owners, never a copied table.
+    Bare ``s`` and unknown tokens yield None: no stop, hence no exact
+    expectation (see ``expected_state_names``).
+    """
+    room = _room_of(resolved)
+    try:
+        import waypoints
+        stops = waypoints.STOPS
+    except Exception:
+        return room
+    if room in stops:
+        return room
+    token = _token_of(resolved)
+    if token:
+        import actions
+        for stop in stops:
+            if actions.to_command('inspect', dict(room=stop)) == token:
+                return stop
+    return None
+
+
+def expected_state_names(resolved):
+    """State filenames one ``run()`` of *resolved* must produce, in order.
+
+    Deterministic, derived - never a quiet-period guess: the stop's
+    waypoint keys come from ``waypoints.STOPS`` (its owner) and each key
+    ``k`` implies ``state_<k>.json``, the exact stem ``room_nav.scan`` /
+    ``publish_state`` writes (``label`` is the waypoint key in
+    ``do_stop``). ``run()``'s one-shot process has exited by the time this
+    is consulted, so the set is either fully present or honestly partial.
+
+    Returns ``[]`` when no exact expectation exists: bare ``s``
+    (scan-here) - its label is ``here`` and its waypoint depends on where
+    the robot stands (``room_nav._nearest_waypoint``), so no filename can
+    be derived host-side a priori. There the fallback is the set of files
+    room_nav itself announced on stdout (``state ->`` lines), which is
+    complete and deterministic for that single-scan command precisely
+    because the one-shot process has exited - not a timing guess.
+    """
+    stop = _stop_of(resolved)
+    if stop is None:
+        return []
+    import waypoints
+    return ['state_%s.json' % key for key in waypoints.routes(stop)]
+
+
+def _announced_names(stdout):
+    """Basenames from room_nav's own ``state -> <path>`` lines, in order."""
+    names = []
+    for line in (stdout or '').splitlines():
+        line = line.strip()
+        if line.startswith('state ->'):
+            path = line.split('->', 1)[1].strip()
+            name = os.path.basename(path)
+            if name not in names:
+                names.append(name)
+    return names
+
+
+def _load_states(container, names):
+    """Load every *names* file that is readable, preserving order.
+
+    Each named file gets bounded retries (a written file can lag its
+    stdout announcement by a beat). Missing/unreadable names are simply
+    absent from the result - the caller compares against the expected
+    set to tell complete from partial; nothing here assumes.
+    """
+    loaded = []
+    for name in names:
+        state = None
+        for _ in range(_STATE_RETRIES):
+            state = _load_state(container, name)
+            if state is not None:
+                break
+            time.sleep(_STATE_RETRY_SECS)
+        if state is not None:
+            loaded.append(state)
+    return loaded
+
+
+def _assemble(loaded, expected_count):
+    """Bare newest state (loop's contract) plus ``states`` when multi-scan.
+
+    Single-scan results are returned exactly as loaded - no added keys,
+    so tokens 1/2 behave byte-for-byte as before. Multi-scan results
+    carry ``states`` (every loaded scan, in scan order) on a shallow
+    copy of the newest scan: the file's own dict is never mutated, and
+    ``states`` entries are the untouched per-file dicts. A result short
+    of *expected_count* is stamped ``partial: True`` so it can never be
+    mistaken for complete.
+    """
+    newest = loaded[-1]
+    if len(loaded) == 1 and expected_count <= 1:
+        return newest
+    result = dict(newest)
+    result['states'] = list(loaded)
+    if len(loaded) < expected_count:
+        result['partial'] = True
+    return result
+
 
 def run(resolved, container=None, timeout=DEFAULT_TIMEOUT):
     """Execute one resolved action; return the fresh state dict or None.
@@ -300,10 +412,15 @@ def run(resolved, container=None, timeout=DEFAULT_TIMEOUT):
     also returns ``None``. The caller decides what None means (``loop``
     reports it as an error and keeps no pretend-fresh state).
 
-    State file: room_nav writes one ``state_<stop>.json`` per view; the
-    living room scans twice (couch then TV). The state that describes the
-    room after a stop is the *last* view's, so prefer it - same file stem
-    room_nav used in that run.
+    State files: room_nav writes one ``state_<waypoint-key>.json`` per
+    view; the living room scans twice (couch then TV). The returned bare
+    state is the *last* view's (loop's contract, unchanged), but a
+    multi-scan stop also carries ``states`` - every scan in scan order -
+    plus ``partial: True`` when fewer than the expected set (derived
+    deterministically in ``expected_state_names``) were readable. A
+    timed-out/failed scan that already wrote part of the expected set is
+    returned the same way, labelled partial in ``run.last_error`` and in
+    the result - never presented as complete.
     Orphan bound: ``room_nav.py`` runs under in-container
     ``timeout -k <grace> <timeout>`` (candidate a), so it cannot outlive
     *timeout* even if this host process dies; the host timeout is a
@@ -329,6 +446,7 @@ def run(resolved, container=None, timeout=DEFAULT_TIMEOUT):
                           'the container; start it with ./sim/run.sh)')
         return None
     room = _room_of(resolved)
+    expected = expected_state_names(resolved)
 
     try:
         docker_exec(container,
@@ -364,22 +482,41 @@ def run(resolved, container=None, timeout=DEFAULT_TIMEOUT):
         else:
             run.last_error = ('room_nav.py failed (exit %d): %s'
                               % (proc.returncode, detail or '(no output)'))
+        # Salvage scans already written before the failure - but only
+        # when the expected set says this is partial, and labelled so.
+        # Nothing announced/written keeps the plain None above.
+        announced = _announced_names(proc.stdout)
+        wanted = expected or announced
+        loaded = _load_states(container, wanted) if wanted else []
+        if loaded and len(loaded) < len(wanted):
+            run.last_error += ('; partial result: %d of %d scans'
+                               % (len(loaded), len(wanted)))
+            return _assemble(loaded, len(wanted))
         return None
 
-    names = []
-    for line in (proc.stdout or '').splitlines():
-        line = line.strip()
-        if line.startswith('state ->'):
-            path = line.split('->', 1)[1].strip()
-            names.append(os.path.basename(path))
-    if not names and room:
-        names = ['state_%s.json' % room]
-    for name in reversed(names):
-        state = _load_state(container, name)
-        if state is not None:
-            return state
-    run.last_error = 'scan finished without a readable fresh state'
-    return None
+    names = _announced_names(proc.stdout)
+    if expected:
+        # Deterministic completion: exactly the expected set, in scan
+        # order. Announced-but-unexpected files are ignored (stale
+        # scratch cannot leak in; the scratch dir was wiped above).
+        wanted = expected
+    elif names:
+        # No exact expectation (bare 's'): the one-shot process has
+        # exited, so the announced set is final - see
+        # expected_state_names. Single-scan by construction.
+        wanted = names
+    elif room:
+        wanted = ['state_%s.json' % room]
+    else:
+        wanted = []
+    loaded = _load_states(container, wanted)
+    if not loaded:
+        run.last_error = 'scan finished without a readable fresh state'
+        return None
+    if len(loaded) < len(wanted):
+        run.last_error = ('partial result: %d of %d scans readable'
+                          % (len(loaded), len(wanted)))
+    return _assemble(loaded, len(wanted))
 
 
 def _main(argv):
@@ -422,6 +559,8 @@ def _main(argv):
         print('no fresh state: %s' % (getattr(run, 'last_error', None)
                                       or 'sim not running or scan failed'))
         return 1
+    if getattr(run, 'last_error', None):
+        print(run.last_error)
     print(json.dumps(state, indent=2))
     return 0
 
