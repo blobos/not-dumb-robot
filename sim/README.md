@@ -728,6 +728,122 @@ speech input (type your sentences; Whisper is not wired up).
 python3 -m pytest sim/nav/test_loop.py -q   # 9 tests, fakes only, no sim
 ```
 
+### How accurate is it, actually? (measured, frozen set)
+
+`sim/nav/eval_intents.py` runs the resolver (`resolve.classify_batch`,
+`state=None` — phrasing only, no camera state) over 94 frozen utterances
+written as a real user would phrase them — paraphrases, contractions,
+indirect requests — *before* the first run, and not tuned against the
+criteria strings afterwards. 12 each for
+`inspect`/`navigate`/`pickup`/`drop`/`report`/`chat`/`stop`, 10 genuinely
+ambiguous → `ask_clarification`; `test_eval.py` pins its shape only.
+Reproduce explicitly (needs the checkpoint; never a pytest default):
+
+```bash
+.venv/bin/python sim/nav/eval_intents.py
+```
+
+Measured 2026-12-16 on this host (Laya 0.6.0, English checkpoint
+`convaiinnovations/laya`, RTX 4090). Verbatim table:
+
+```
+resolver accuracy on its own vocabulary - MEASURED
+dataset: 94 frozen utterances (LABELED in eval_intents.py)
+conditions: resolve.classify_batch, default (cached) agent; state=None (phrasing only, no camera state)
+
+overall accuracy: 54.3% (51/94)
+
+per-intent (recall = correct/gold, precision = correct/predicted):
+  intent              gold  corr             recall          precision
+  inspect               12     3       25.0% (3/12)        75.0% (3/4)
+  navigate              12     3       25.0% (3/12)        60.0% (3/5)
+  pickup                12     8       66.7% (8/12)        88.9% (8/9)
+  drop                  12     7       58.3% (7/12)       100.0% (7/7)
+  report                12     7       58.3% (7/12)        77.8% (7/9)
+  ask_clarification     10     4       40.0% (4/10)       16.0% (4/25)
+  chat                  12     7       58.3% (7/12)        77.8% (7/9)
+  stop                  12    12     100.0% (12/12)      46.2% (12/26)
+
+confusion matrix (rows = gold, cols = predicted; counts, n=94):
+                       ins   nav  pkup  drop   rep   ask  chat  stop
+  inspect                3     0     0     0     2     6     1     0
+  navigate               1     3     0     0     0     4     1     3
+  pickup                 0     0     8     0     0     3     0     1
+  drop                   0     0     0     7     0     0     0     5
+  report                 0     0     0     0     7     5     0     0
+  ask_clarification      0     2     1     0     0     4     0     3
+  chat                   0     0     0     0     0     3     7     2
+  stop                   0     0     0     0     0     0     0    12
+  legend: ins=inspect, nav=navigate, pkup=pickup, drop=drop, rep=report, ask=ask_clarification, chat=chat, stop=stop
+
+abstain / clarification:
+  predicted ask_clarification: 26.6% (25/94)
+  of those routed review (gate): 0.0% (0/25)
+  route auto:   100.0% (94/94)
+  route review: 0.0% (0/94)
+  stop via emergency-word rule (model not consulted): 75.0% (9/12)
+
+room slot (utterances naming a room, n=20): 35.0% (7/20)
+  wrong room: 0/20; no room returned: 13/20
+inspect-vs-navigate (gold in pair, n=24): 25.0% (6/24)
+  inspect->navigate: 0/24; navigate->inspect: 1/24; other: 17/24
+```
+Reading it plainly, in the same spirit as "What it cannot do, and why" above:
+
+* **Overall 54.3% (51/94).** `inspect` 25.0% (3/12) and `navigate` 25.0%
+  (3/12) are the two worst, and they are the pair that matters. The direct
+  swap is rare (inspect→navigate 0/24, navigate→inspect 1/24); the real
+  failure is losing both to abstention — 17/24 (70.8%) of the pair goes
+  elsewhere (`ask_clarification` 6+4, `stop` 3, `report` 2, `chat` 1+1).
+  Pair accuracy 25.0% (6/24).
+* **The gate rarely fires.** Route `review` is 0.0% (0/94) on the English
+  encoder — abstentions are the model's own `ask_clarification` picks
+  (25/94 predicted, precision 16.0%, 4/25) plus `resolve`'s margin<0.10
+  gate inside it, not conformal review. 21/94 are over-asked, including
+  "What's on the table?" (margin 0.748), "Is there anything on the
+  couch?" (0.902), "What's sitting on the dining table?" (0.933) — all
+  `ask_clarification` with room `None`.
+* **`stop` is predicted far too often.** 26/94 predictions (27.7%),
+  precision 46.2% (12/26), with confident errors: "Please return to the
+  base" → `stop` (margin 0.975), "Go back to base" → `stop` (0.934),
+  "Put the blanket back where you found it" → `stop` (0.898), "You can
+  put the remote down now" → `stop` (0.985). Only 9/12 gold stops come
+  from the emergency-word rule; the other 17 false stops are the model.
+* **Room slot 35.0% (7/20)** on utterances naming a room — never wrong
+  (0/20), but no room returned 13/20 (65.0%), mostly because abstention
+  comes first and slots are only trusted for a committed intent.
+* **Ambiguous group 40.0% (4/10).** "Do the thing", "Get it", "Handle it"
+  → `stop`; "Go there" / "Take me to that place" → confidently `navigate`
+  (margins 0.942 / 0.674) with no room.
+* **Best mover recognition:** `pickup` 66.7% (8/12, precision 88.9%, 8/9),
+  `drop` 58.3% (7/12, but 5/12 drops end as `stop`); `report`/`chat` each
+  58.3% (7/12). `pickup`/`drop` accuracy is recognition only — both are
+  refused at execution, so a "correct" pickup still does nothing.
+
+Bottom line: phrased the way a person would and with no camera state, the
+resolver is right 54.3% (51/94) and confidently wrong on ordinary commands
+("go back to base", "put the apple down now"). Worse than the stubbed
+tests suggest, and why the menu stays the fallback. Batch and one-by-one
+calls agree and repeats are deterministic, so these are the integration's
+misses, not sampling noise.
+
+```bash
+python3 -m pytest sim/nav/test_eval.py -q   # 9 tests, shape only, no model
+```
+
+#### Known limits (this layer)
+
+* Laya replaces the menu; it does not add planning. One utterance → one
+  action in one forward pass; nothing sequences "go look, then tell me".
+* No memory between turns in `resolve` (stateless per call; `loop.step`
+  carries the prior *state* dict). "That one" / "the other one" have
+  nothing to refer to — hence the ambiguous group, and `state=None` here.
+* Arm intents (`pickup`/`drop`) are recognised and refused, not attempted:
+  `unsupported=True`, no executor, the reply says so.
+* Emergency words (`stop`/`halt`/`freeze`, un-negated) bypass the model —
+  75.0% (9/12) of gold stops. The rest is the model, which over-predicts
+  `stop` (above).
+
 ## Flash
 
 "Flash" means two different things here, and only one exists on the hardware.
