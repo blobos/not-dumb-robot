@@ -5,8 +5,21 @@ Numbered stops, and a one-shot scan at each stop:
 
     ros2 run robot_gazebo room_nav.py          # interactive menu
     ros2 run robot_gazebo room_nav.py 2        # go straight to kitchen
+    ros2 run robot_gazebo room_nav.py --topic-only   # background: no stdin at all
     # or, from another shell:
     ros2 topic pub --once /room_nav/request std_msgs/msg/String '{data: "3"}'
+
+``--topic-only`` skips the stdin menu thread entirely and just spins the
+``/room_nav/request`` queue, so it can be backgrounded with stdin closed
+(``< /dev/null``) - no fake stdin (``tail -f /dev/null | ...``) to hold it
+open. It runs until killed or sent ``q`` on the topic; a one-shot token
+(``2``) and ``--topic-only`` are mutually exclusive.
+
+Without the flag, EOF on a TTY still quits (that is how an interactive
+Ctrl-D / menu session ends), but EOF on a non-TTY stdin (pipe, file,
+``/dev/null``) no longer enqueues ``q``: stdin there is just absent, not a
+request to quit, and the node keeps answering the topic - launch it with
+``--topic-only`` when you mean that deliberately, kill it by PID when done.
 
 Stops:
     1  home / base     2  kitchen     3  living room     0  quit
@@ -57,6 +70,28 @@ Commands
   f  toggle flash here
   q  quit
 """
+# Printed once at startup instead of the menu when there is no stdin loop:
+# topic-only mode, or stdin already closed/EOF on a non-TTY (where EOF no
+# longer quits, see _stdin_loop).
+TOPIC_ONLY_BANNER = ('room_nav: topic-only mode - no stdin menu. Send tokens '
+                     'on /room_nav/request (1/2/3/s/f/q, base/kitchen/living); '
+                     'kill this process or publish q to stop.')
+
+USAGE = """usage: room_nav.py [--topic-only] [TOKEN]
+
+  (no args)       interactive stdin menu (also answers /room_nav/request)
+  TOKEN           one-shot: dispatch TOKEN (1/2/3/s/f/q or a room name) and exit
+  --topic-only    background mode: no stdin thread, only /room_nav/request;
+                  stays up with stdin closed (e.g. < /dev/null) until killed
+                  or sent q on the topic. Mutually exclusive with TOKEN."""
+
+
+def _stdin_is_tty(stream=None):
+    """True only when stdin is a real terminal (guards closed/odd streams)."""
+    try:
+        return (stream or sys.stdin).isatty()
+    except (AttributeError, OSError, ValueError):
+        return False
 
 
 def yaw_of(q):
@@ -333,18 +368,95 @@ class RoomNav(Node):
         return best
 
 
+def _queue_loop(node):
+    """Spin and dispatch whatever arrives on the queue; stop on 'q'/shutdown.
+
+    Shared by the interactive and topic-only modes. Returns when dispatch
+    says quit (q/quit/exit/0 from either stdin or the topic) or rclpy stops.
+    """
+    while rclpy.ok():
+        # 'q' (or Ctrl-D/Ctrl-C at the menu) shuts rclpy down on the main
+        # thread while a dispatch is still running on this one; without the
+        # guard the next spin_once raises RCLError ("context is not valid")
+        # instead of the process exiting cleanly. Guarding every spin keeps
+        # a quit that lands mid-scan a quick exit, not a traceback.
+        if rclpy.ok():
+            rclpy.spin_once(node, timeout_sec=0.05)
+        try:
+            raw = node._queue.get_nowait()
+        except queue.Empty:
+            continue
+        if not rclpy.ok():
+            break
+        if not node.dispatch(raw):
+            break
+
+
 def _stdin_loop(node):
     print(MENU)
+    # Remember at entry: a TTY can lose/gain nothing, but a pipe that hits
+    # EOF is gone for good. Only a TTY EOF (Ctrl-D at the menu) means quit;
+    # EOF on a non-TTY (backgrounded with stdin closed, e.g. < /dev/null, or
+    # docker exec without -i) must not enqueue 'q', or the node dies the
+    # moment it starts. KeyboardInterrupt always means quit: a human asked.
+    interactive = _stdin_is_tty()
     while rclpy.ok():
         try:
             line = input('> ')
-        except (EOFError, KeyboardInterrupt):
+        except KeyboardInterrupt:
             break
+        except EOFError:
+            if interactive:
+                break
+            print(TOPIC_ONLY_BANNER, flush=True)
+            return  # stdin is done; the topic queue keeps the node alive
         node._queue.put(line)
     node._queue.put('q')
 
 
-def main():
+def _parse_args(argv=None):
+    """(token, topic_only, error) for argv; error is a usage string or None.
+
+    Deliberately not argparse: the pre-existing surface is zero or one
+    positional token, and anything unrecognised used to be dispatched as a
+    (probably unknown) token. Keep that for plain tokens, but claim the two
+    spellings a human means as a flag: --topic-only and -h/--help.
+    """
+    args = list(sys.argv[1:] if argv is None else argv)
+    topic_only = False
+    token = None
+    for arg in args:
+        if arg == '--topic-only':
+            if topic_only:
+                return None, False, USAGE
+            topic_only = True
+        elif arg in ('-h', '--help'):
+            return None, False, USAGE
+        elif arg.startswith('-'):
+            return None, False, USAGE
+        elif token is None:
+            token = arg
+        else:
+            return None, False, USAGE
+    if topic_only and token is not None:
+        return None, False, ('room_nav: --topic-only cannot be combined with '
+                             'a one-shot token\n' + USAGE)
+    return token, topic_only, None
+
+
+def main(argv=None):
+    # Background/topic-only runs log to a file, where stdout is block-buffered
+    # and progress ("captured ...", the state dump) would sit invisible until
+    # the buffer fills or the process exits. Line-buffer it; on a TTY this is
+    # already the default, so interactive behaviour is unchanged.
+    try:
+        sys.stdout.reconfigure(line_buffering=True)
+    except (AttributeError, OSError, ValueError):
+        pass
+    token, topic_only, error = _parse_args(argv)
+    if error is not None:
+        print(error, file=sys.stderr)
+        return 2
     rclpy.init()
     node = RoomNav()
     if not node.wait_ready():
@@ -353,24 +465,27 @@ def main():
         rclpy.shutdown()
         return 1
 
+    # flush: in topic-only/background mode stdout is usually a log file,
+    # where prints are block-buffered and "ready" would sit invisible.
     print('room_nav ready. camera + odom up at (%.2f, %.2f)'
-          % (node.pose[0], node.pose[1]))
+          % (node.pose[0], node.pose[1]), flush=True)
 
-    if len(sys.argv) > 1:
-        node.dispatch(sys.argv[1])
+    if token is not None:
+        # One-shot: unchanged. Dispatch sys.argv[1]'s token and exit;
+        # the stdin thread is never started on this path.
+        node.dispatch(token)
         node.destroy_node()
         rclpy.shutdown()
         return 0
 
-    threading.Thread(target=_stdin_loop, args=(node,), daemon=True).start()
-    while rclpy.ok():
-        rclpy.spin_once(node, timeout_sec=0.05)
-        try:
-            raw = node._queue.get_nowait()
-        except queue.Empty:
-            continue
-        if not node.dispatch(raw):
-            break
+    if topic_only:
+        # Background mode: no stdin thread at all, so closed stdin cannot
+        # kill us. Spin the request queue until killed or sent q.
+        print(TOPIC_ONLY_BANNER, flush=True)
+    else:
+        threading.Thread(target=_stdin_loop, args=(node,),
+                         daemon=True).start()
+    _queue_loop(node)
     print('bye')
     node.destroy_node()
     rclpy.shutdown()
