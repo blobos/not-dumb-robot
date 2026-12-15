@@ -72,8 +72,9 @@ def typed_sentence(state, utterance=None):
 
     Laya decides over text, so the state has to be flattened. Order matters
     for an engine reading one pass: first what was asked, then what is true
-    now. ``state.prompt()`` already renders the state in the form this
-    pipeline wants, so it is reused rather than re-implemented.
+    now. See ``_render`` for how the state is flattened -- in short, the
+    state's ``summary`` (the sentence ``state.build()`` writes for Laya),
+    which keeps the text independent of whether cv2 is installed.
     """
     parts = []
     if utterance:
@@ -86,16 +87,39 @@ def typed_sentence(state, utterance=None):
 
 
 def _render(state):
-    """Prose for a state dict, tolerating a caller that passes a string."""
+    """Prose for a state dict, tolerating a caller that passes a string.
+
+    Preference order, deliberately import-independent:
+
+    1. ``summary`` -- the one sentence ``state.build()`` produces for
+       exactly this (see ``state._summary``). Every real scan carries one,
+       and hand-built or CLI states supply one too, so preferring it means
+       the text Laya reads does not change with whether the ``state``
+       module happens to be importable. (The old code preferred
+       ``state.prompt()`` and used ``summary`` only when the import
+       raised, so installing cv2 silently changed -- and degraded --
+       what Laya read.)
+    2. ``state.prompt(state)`` -- for a dict shaped like ``build()``
+       output (an ``objects`` list) but with no summary.
+    3. ``json.dumps(state)`` -- anything else, so a minimal dict still
+       reaches the model as text.
+
+    Only the import in (2) is tolerated to fail (``ImportError`` -- e.g.
+    no cv2 stack). A genuine render error propagates: silently falling
+    back would hide a malformed state behind different prose.
+    """
     if isinstance(state, str):
         return state
-    try:
-        import state as world_state
+    summary = state.get('summary')
+    if summary:
+        return summary
+    if isinstance(state.get('objects'), list):
+        try:
+            import state as world_state
+        except ImportError:
+            return json.dumps(state)
         return world_state.prompt(state)
-    except Exception:
-        # A dict built by something other than state.build() still has to
-        # reach the model as text; the summary is the next best renderer.
-        return state.get('summary') or json.dumps(state)
+    return json.dumps(state)
 
 
 def _answer(result, qid):

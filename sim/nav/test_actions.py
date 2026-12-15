@@ -16,6 +16,7 @@ Two things are pinned here, both of which fail quietly if left alone:
 
 import os
 import sys
+import types
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -270,6 +271,49 @@ class TestTypedSentence(unittest.TestCase):
     def test_a_string_state_is_passed_through(self):
         self.assertIn('cup', decide.typed_sentence('a cup on the table'))
 
+    def test_render_agrees_without_the_state_import(self):
+        # The latent bug: _render preferred state.prompt() and fell back
+        # to summary only when `import state` raised (no cv2), so the
+        # text Laya read depended on the host. Pin both worlds equal:
+        # once with `state` importable, once with the import blocked.
+        st = {'room': 'kitchen', 'objects': [], 'missing': [], 'labels': [],
+              'summary': 'in the kitchen'}
+        with_state = decide.typed_sentence(dict(st), 'what is cooking?')
+        missing = object()
+        saved = sys.modules.get('state', missing)
+        sys.modules['state'] = None  # `import state` now raises ImportError
+        try:
+            without_state = decide.typed_sentence(dict(st),
+                                                  'what is cooking?')
+        finally:
+            if saved is missing:
+                sys.modules.pop('state', None)
+            else:
+                sys.modules['state'] = saved
+        self.assertEqual(with_state, without_state)
+        self.assertIn('in the kitchen', with_state)
+
+    def test_render_error_is_not_swallowed(self):
+        # Only the import failure is tolerated; a prompt() that raises
+        # on a build-shaped dict must surface, not degrade silently
+        # to different prose (the old bare-Exception fallback did).
+        fake = types.ModuleType('state')
+
+        def boom(state):
+            raise RuntimeError('bad state')
+
+        fake.prompt = boom
+        missing = object()
+        saved = sys.modules.get('state', missing)
+        sys.modules['state'] = fake
+        try:
+            with self.assertRaises(RuntimeError):
+                decide._render({'room': 'kitchen', 'objects': []})
+        finally:
+            if saved is missing:
+                sys.modules.pop('state', None)
+            else:
+                sys.modules['state'] = saved
 
 if __name__ == '__main__':
     unittest.main()
