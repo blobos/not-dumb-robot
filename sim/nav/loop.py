@@ -13,12 +13,12 @@ A step whose fresh state is None is a failure to report, never a success:
 ``next`` is 'error', the prior state is dropped rather than re-sold as
 fresh, and ``reply()`` says so plainly.
 
-``reply()`` is deterministic template prose over the state's own
-``summary``/``missing`` fields (``state.py`` produces them for exactly
-this). The generative version - Qwen, per the proposal - is deliberately
-left out: ``_generate()`` is the single seam, returns None today, and
-swapping Qwen in later is a one-function change in which nothing else
-moves. No generative model is imported here.
+``reply()`` asks ``_generate()`` for prose first - Qwen, per the
+proposal, via ``llm.py`` - and falls back to deterministic template prose
+over the state's own ``summary``/``missing`` fields (``state.py`` produces
+them for exactly this) whenever ``_generate()`` returns None: lane
+disabled, ollama unreachable, model error, or timeout. That fallback is
+not vestigial; it is what keeps a turn alive when the prose lane is down.
 
 Boundaries stay separate: ``resolve`` and ``execute`` are injected so each
 is testable alone (``test_loop.py`` needs no sim, no checkpoint). Importing
@@ -42,15 +42,16 @@ _EXECUTABLE = frozenset({'inspect', 'navigate'})
 
 
 def _generate(prompt):
-    """Qwen hook: turn a state prompt into prose. Not implemented yet.
+    """Qwen hook: turn a state prompt into prose (``llm.generate_sentence``).
 
-    Deliberately returns None: reply() falls back to its deterministic
-    template sentence whenever this returns None. When Qwen lands, this one
-    function is the only thing that changes - call the local model, return
-    its sentence, and reply()/step() keep working untouched. Until then no
-    generative model is involved anywhere in the loop.
+    Returns one grounded sentence, or None whenever the prose lane is
+    unavailable for any reason (disabled, unreachable, timed out, model
+    error) - see ``llm.py``. reply() falls back to its deterministic
+    template on None. This function only ever words what the state says;
+    it cannot choose an action (that is Laya, in ``resolve``).
     """
-    return None
+    import llm
+    return llm.generate_sentence(prompt)
 
 
 def _fresh_state(resolved, executor, prior_state):
@@ -154,9 +155,9 @@ def _join(names):
 def reply(result):
     """One sentence of plain English for the user, from a step() result.
 
-    Deterministic templates over the state's own fields - never generated
-    text (``_generate``, the Qwen hook, is consulted first and returns None
-    today, so the template below is what actually runs). A failed step
+    Prose from ``_generate`` (Qwen via ``llm.py``) when the lane answers,
+    else the deterministic templates over the state's own fields below.
+    A failed step
     (``next == 'error'`` or a None state after execution) says so plainly
     and borrows no summary from an earlier turn.
     """

@@ -716,16 +716,75 @@ the resolver routed to review, `inspect` when expected objects were not seen
 (look again — do not conclude they are gone), `error` when the robot was
 asked and never reported a state (a `None` state is a failure to report,
 never a success), and `done` otherwise. `reply(result)` turns that into one
-sentence of deterministic template prose over the state's own
-`summary`/`missing` fields (`state.py` produces them for exactly this).
+sentence: Qwen prose (below) when the lane answers, else deterministic
+template prose over the state's own `summary`/`missing` fields
+(`state.py` produces them for exactly this).
 
 What is **NOT** implemented, plainly: `pickup`/`drop` execution (no grasp
-pipeline — flagged unsupported, above), Qwen prose (the reply is a template;
-`loop._generate()` is the documented one-function seam where Qwen goes), and
-speech input (type your sentences; Whisper is not wired up).
+pipeline — flagged unsupported, above) and speech input (type your
+sentences; Whisper is not wired up).
 
 ```bash
 python3 -m pytest sim/nav/test_loop.py -q   # 9 tests, fakes only, no sim
+python3 -m pytest sim/nav/test_llm.py -q    # prose lane, fake transport
+```
+
+### Prose lane: Qwen words the state, Laya still picks the action
+
+Per `Docs/Proposal.md`, the LLM lane is chat/report only: "For chat or
+report, LLM replies to user". Qwen never chooses an action — that stays
+Laya's (`resolve.py`) — the LLM only words what the state already says
+into one sentence for `reply()`. `loop._generate()` is the single seam;
+it delegates to `sim/nav/llm.py:generate_sentence()`, a stdlib-only
+client (`urllib`) of the local ollama HTTP API. No SDK dependency, and
+importing the module connects to nothing.
+
+| Item | Value |
+|---|---|
+| Model (default) | `qwen3.6:27b` (17 GB, Q4_K_M) — one constant, `llm.MODEL` |
+| Why this model | Already resident (`ollama list` on this host, RTX 4090 24 GB); the proposal's "Qwen 1.7b" naming is out of date. Also resident, unused: `qwen-3.6-kctx-gpu:latest`, `qwen3.6:35b-a3b-q4_K_M` (23 GB each) |
+| Endpoint | `POST http://127.0.0.1:11434/api/chat` (`think: false`, streaming off) |
+| Settings | `temperature 0.2`, `seed 42`, `num_predict 80`, `num_ctx 4096` — low/seeded so a demo transcript does not wander between runs |
+| Grounding | System prompt: one short sentence, only what the passed state says, no invented objects; the state's `missing` list is absence, never described as present |
+| Measured latency | **0.6–1.6 s** per sentence with the model resident (~1 s typical, 31 tokens ≈ 20 tok/s eval); **~15–19 s cold** on the first call after idle eviction (17 GB loaded from disk, GPU-resident after) |
+| Hard timeout | **30 s** default (`ROBOT_LLM_TIMEOUT`): covers a cold load, still bounds a hung server. A slow model can never hang a robot turn |
+
+Measured live 2026-12-16 on the RTX 4090, from the committed fixture
+`sim/captures/state_kitchen.json`:
+
+```
+state summary : in the kitchen: centre (cup or fork or plate), left
+                (cup or fork or plate), centre apple, right (cup or fork or plate)
+Qwen sentence : "I see a cup, fork, or plate in the center, left, and
+                 right, along with an apple in the center of the kitchen."
+                (0.98 s warm; 14.53 s on the post-idle first call)
+missing case  : "I see an apple and a cup in the center of the kitchen."
+                (state said fork not seen though expected - not claimed)
+```
+
+| Env var | Default | Effect |
+|---|---|---|
+| `ROBOT_LLM` | on | `0`/`false`/`no`/`off` disables the lane outright (no socket opened) |
+| `ROBOT_LLM_MODEL` | `qwen3.6:27b` | Override the model name without touching code |
+| `ROBOT_LLM_URL` | `http://127.0.0.1:11434` | ollama base URL |
+| `ROBOT_LLM_TIMEOUT` | `30` | Hard per-call timeout, seconds |
+
+**Default chosen: use it if reachable, else template.** The lane is on
+unless `ROBOT_LLM=0`, because the template fallback makes "on" safe:
+every failure — ollama not running (connection refused), model missing
+(HTTP error), malformed reply, timeout, lane disabled — returns `None`
+from `generate_sentence()`, never raises, and `reply()` then produces
+its deterministic template sentence over `summary`/`missing` exactly as
+before. So `./sim/ask.sh` and the whole test suite run fine with no
+model server; set `ROBOT_LLM=0` to skip even the connection attempt
+(and its fast-refused cost) where determinism matters more than prose.
+
+```bash
+./sim/ask.sh "what's on the table"        # Qwen sentence if ollama is up
+ROBOT_LLM=0 ./sim/ask.sh "what's on the table"   # template sentence, always
+ROBOT_LLM_LIVE=1 python3 -m pytest sim/nav/test_llm.py -k live -v
+# ^ the one opt-in test against the real local model; skips cleanly when
+#   ollama or the model is unavailable. Everything else is fake-transport.
 ```
 
 ### How accurate is it, actually? (measured, frozen set)

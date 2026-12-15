@@ -27,6 +27,14 @@ sys.path.insert(0, HERE)
 import loop  # noqa: E402  (module under test)
 
 
+@pytest.fixture(autouse=True)
+def _prose_lane_off(monkeypatch):
+    """Hermetic: no test here may touch a live ollama. Disabling the lane
+    makes _generate() return None, which is exactly the template path
+    these tests pin (the live lane is test_llm.py's one opt-in test)."""
+    monkeypatch.setenv('ROBOT_LLM', '0')
+
+
 def choice(label, probabilities=None, route='auto', **extra):
     probabilities = probabilities or {label: 0.9}
     ans = dict(type='choice', choice=label, probabilities=probabilities,
@@ -223,11 +231,31 @@ def test_clean_single_object_inspect_is_done():
 
 # ------------------------------------------------------------------ Qwen seam
 
-def test_generate_is_the_unfilled_qwen_hook():
-    # Documented seam: reply() must behave identically while this is None.
+def test_generate_is_the_qwen_seam_and_none_means_template(monkeypatch):
+    # New contract (was: unfilled hook returning None): _generate delegates
+    # to llm.generate_sentence, and None still means reply() templates.
+    # The autouse fixture has the lane off, so this stays offline.
+    import llm
     assert loop._generate('anything at all') is None
+    assert llm.enabled() is False
+
+    # With the lane on, _generate really is llm.generate_sentence - no
+    # second copy of the logic lives in loop.py.
+    monkeypatch.setenv('ROBOT_LLM', '1')
+    seen = []
+    monkeypatch.setattr(llm, 'generate_sentence',
+                        lambda prompt: seen.append(prompt) or 'Generated.')
+    assert loop._generate('the state') == 'Generated.'
+    assert seen == ['the state']
+
+    # reply() prefers generated prose when the lane answers...
     result = loop.step("what's on the table",
                        agent=FakeAgent([confident('inspect', room='kitchen')]),
                        executor=FakeExecute(TABLE_STATE))
-    assert loop.reply(result) == loop.reply(result)  # deterministic
-    assert loop.reply(result) != ''
+    assert loop.reply(result) == 'Generated.'
+    # ...and falls back to the deterministic template when it returns None
+    # (lane down is the normal case, not an error).
+    monkeypatch.setattr(llm, 'generate_sentence', lambda prompt: None)
+    template = loop.reply(result)
+    assert 'apple' in template and 'cup' in template and 'kitchen' in template
+    assert loop.reply(result) == template  # deterministic on the fallback
