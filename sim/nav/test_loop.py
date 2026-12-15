@@ -1,0 +1,233 @@
+"""Checks the closed loop: utterance -> resolve -> execute -> fresh state.
+
+Run offline, no sim, no checkpoint, no torch:
+
+    python3 -m pytest sim/nav/test_loop.py -v
+
+The two-turn scenario is the proposal's own (Docs/Proposal.md scenario 2):
+"Grab what's on the table" -> inspect -> state [apple, cup] -> next is
+ask_clarification with both named; "Grab the apple" -> pickup -> unsupported.
+
+Everything is fakes at the two seams step() is built on: a canned Laya
+agent (same shape as test_resolve.py's) and a fake execute returning a
+canned fresh state. Also pinned: a step whose fresh state is None is a
+failure to report, never a success; reply() is deterministic template
+prose over state['summary']/['missing']; terminal/review intents never
+reach the executor.
+"""
+
+import copy
+import os
+import sys
+
+import pytest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import loop  # noqa: E402  (module under test)
+
+
+def choice(label, probabilities=None, route='auto', **extra):
+    probabilities = probabilities or {label: 0.9}
+    ans = dict(type='choice', choice=label, probabilities=probabilities,
+               answer_confidence=probabilities[label], route=route,
+               prediction_set=[label], abstain=False)
+    ans.update(extra)
+    return ans
+
+
+def laya_result(action_answer, **slot_answers):
+    answers = {'action': action_answer}
+    answers.update(slot_answers)
+    return dict(answers=answers, usage={}, model='fake-laya')
+
+
+def confident(intent, probs=None, room=None, obj=None):
+    if probs is None:
+        runner = 'chat' if intent != 'chat' else 'report'
+        probs = {intent: 0.9, runner: 0.05}
+    slots = {}
+    if room is not None:
+        slots['room'] = choice(room, {room: 0.9, 'base': 0.1})
+    if obj is not None:
+        slots['object'] = choice(obj, {obj: 0.9, 'cup': 0.1})
+    return laya_result(choice(intent, probs), **slots)
+
+
+class FakeAgent(object):
+    """Canned Laya stand-in, queued per call (same contract as resolve)."""
+
+    def __init__(self, queue):
+        self.queue = list(queue)
+        self.calls = []
+
+    def predict(self, text, questions, **kwargs):
+        self.calls.append(dict(text=text, questions=questions))
+        return copy.deepcopy(self.queue.pop(0))
+
+
+TABLE_STATE = dict(
+    room='kitchen', object_count=2,
+    objects=[
+        dict(label='apple', possible=['apple'], confidence=0.9,
+             position=dict(where='centre', up_down='lower'), source='palette'),
+        dict(label='cup', possible=['cup'], confidence=0.9,
+             position=dict(where='centre', up_down='upper'), source='palette'),
+    ],
+    labels=['apple', 'cup'], expected=['apple', 'cup', 'fork', 'plate'],
+    missing=[],
+    summary='in the kitchen: centre apple, centre cup',
+    source='palette', at='2026-12-16T00:00:00',
+)
+
+MISSING_STATE = dict(
+    TABLE_STATE, missing=['fork'],
+    summary=('in the kitchen: centre apple, centre cup; '
+             'not seen though expected: fork'))
+
+
+
+class FakeExecute(object):
+    """Stands in for execute.run(): records the resolved action, returns a
+    canned fresh state (or None, to simulate the robot never reporting)."""
+
+    def __init__(self, fresh_state):
+        self.fresh_state = fresh_state
+        self.calls = []
+
+    def __call__(self, resolved):
+        self.calls.append(copy.deepcopy(resolved))
+        return copy.deepcopy(self.fresh_state)
+
+
+# --------------------------------------------------------- proposal scenario
+
+def test_grab_whats_on_the_table_inspects_then_asks_which_object():
+    agent = FakeAgent([confident('inspect', room='kitchen')])
+    execute = FakeExecute(TABLE_STATE)
+
+    result = loop.step("Grab what's on the table", agent=agent,
+                       executor=execute)
+
+    assert result['intent'] == 'inspect'
+    assert result['args']['room'] == 'kitchen'
+    assert result['command'] == '2'          # room_nav token for kitchen
+    assert result['confidence'] == pytest.approx(0.9)
+    assert result['margin'] == pytest.approx(0.85)
+    assert result['state']['labels'] == ['apple', 'cup']
+    # Two objects the user might mean: the loop must not pick one.
+    assert result['next'] == 'ask_clarification'
+
+    sentence = loop.reply(result)
+    assert 'apple' in sentence
+    assert 'cup' in sentence
+    assert 'kitchen' in sentence
+
+
+def test_grab_the_apple_resolves_pickup_and_executor_says_unsupported():
+    agent = FakeAgent([confident('pickup', obj='apple')])
+    execute = FakeExecute(TABLE_STATE)
+
+    result = loop.step('Grab the apple', state=TABLE_STATE, agent=agent,
+                       executor=execute)
+
+    assert result['intent'] == 'pickup'
+    assert result['args']['object'] == 'apple'
+    assert result['unsupported'] is True
+    assert 'no executor' in (result.get('reason') or '')
+    # Nothing could actually be executed, so the prior state stands.
+    assert result['state'] == TABLE_STATE
+    sentence = loop.reply(result)
+    assert 'apple' in sentence
+    assert 'cannot' in sentence or 'no executor' in sentence
+
+
+# ------------------------------------------------------------------- failures
+
+def test_failed_step_reports_error_not_success():
+    agent = FakeAgent([confident('inspect', room='kitchen')])
+    execute = FakeExecute(None)  # robot never came back with a state
+
+    result = loop.step("what's on the table", agent=agent, executor=execute)
+
+    assert result['state'] is None
+    assert result['next'] == 'error'
+    sentence = loop.reply(result)
+    assert 'could not' in sentence or 'failed' in sentence
+    # A failure must not borrow last turn's cheerful summary.
+    done = loop.reply(dict(result, state=TABLE_STATE, next='done'))
+    assert sentence != done
+    assert 'apple' not in sentence
+    assert 'kitchen' not in sentence
+
+
+def test_reply_uses_the_states_room_and_missing_items():
+    agent = FakeAgent([confident('inspect', room='kitchen')])
+    result = loop.step("what's on the table", agent=agent,
+                       executor=FakeExecute(MISSING_STATE))
+
+    assert result['next'] == 'ask_clarification'
+    sentence = loop.reply(result)
+    assert 'kitchen' in sentence
+    assert 'fork' in sentence
+    assert 'not seen' in sentence
+
+
+def test_missing_with_nothing_seen_says_look_again_not_done():
+    empty = dict(TABLE_STATE, objects=[], object_count=0, labels=[],
+                 missing=['fork'],
+                 summary='no objects recognised in the kitchen; '
+                         'not seen though expected: fork')
+    result = loop.step("what's on the table",
+                       agent=FakeAgent([confident('inspect', room='kitchen')]),
+                       executor=FakeExecute(empty))
+    assert result['next'] == 'inspect'
+    assert result['next'] != 'done'
+
+
+def test_review_route_never_executes_and_next_is_ask_clarification():
+    probs = {'inspect': 0.4, 'navigate': 0.35}
+    canned = laya_result(choice('inspect', probs, route='review'))
+    execute = FakeExecute(TABLE_STATE)
+
+    result = loop.step('go look over there', agent=FakeAgent([canned]),
+                       executor=execute)
+
+    assert result['intent'] == 'ask_clarification'
+    assert result['route'] == 'review'
+    assert result['next'] == 'ask_clarification'
+    assert execute.calls == []  # the robot was never told to move
+
+
+def test_terminal_intent_keeps_prior_state_and_is_done():
+    execute = FakeExecute(TABLE_STATE)
+    result = loop.step('tell me what you saw', state=TABLE_STATE,
+                       agent=FakeAgent([confident('report')]),
+                       executor=execute)
+    assert result['intent'] == 'report'
+    assert result['state'] == TABLE_STATE
+    assert result['next'] == 'done'
+    assert execute.calls == []
+    assert 'kitchen' in loop.reply(result)
+
+
+def test_clean_single_object_inspect_is_done():
+    one = dict(TABLE_STATE, objects=TABLE_STATE['objects'][:1],
+               object_count=1, labels=['apple'], expected=['apple'],
+               summary='in the kitchen: centre apple')
+    result = loop.step("what's on the table",
+                       agent=FakeAgent([confident('inspect', room='kitchen')]),
+                       executor=FakeExecute(one))
+    assert result['next'] == 'done'
+
+
+# ------------------------------------------------------------------ Qwen seam
+
+def test_generate_is_the_unfilled_qwen_hook():
+    # Documented seam: reply() must behave identically while this is None.
+    assert loop._generate('anything at all') is None
+    result = loop.step("what's on the table",
+                       agent=FakeAgent([confident('inspect', room='kitchen')]),
+                       executor=FakeExecute(TABLE_STATE))
+    assert loop.reply(result) == loop.reply(result)  # deterministic
+    assert loop.reply(result) != ''

@@ -670,6 +670,64 @@ is the part that must not regress and loading weights to check it would make
 the suite slow and machine-dependent. The tests are as much about the refusals
 as the answers: a wrong `inspect` drives the robot somewhere.
 
+### The closed loop: ask the robot something
+
+`sim/nav/loop.py` wires the whole proposal pipeline into one turn:
+
+```
+User -> Laya (resolve.py) -> robot_action (execute.py) -> Robot -> CV (room_nav)
+      -> updated state -> Laya again (next decision)  and  -> reply() for the user
+```
+
+```bash
+./sim/run.sh                          # terminal 1: the sim, leave it running
+./sim/ask.sh "what's on the table"    # terminal 2: one sentence, one answer
+./sim/ask.sh                          # terminal 2: REPL prompt instead
+```
+
+`ask.sh` runs on the **host** — Laya lives there, beside the LLM, per the
+proposal — so it never sources the ROS workspace itself; the robot leg runs
+inside the container via `execute.py`, which drives the existing
+`room_nav.py` one-shot (`python3 room_nav.py <token>`, exactly as
+`drive.sh nav` does) and reads back the `state_<stop>.json` it wrote. If the
+sim is not running, `ask.sh` says so up front and tells you to run
+`./sim/run.sh` first, instead of hanging inside a scan that never starts.
+
+Try this (REPL, or one `./sim/ask.sh "..."` line at a time):
+
+```
+you> Grab what's on the table
+I found apple and cup in the kitchen - which one did you mean?
+you> Grab the apple
+I cannot pick up the apple yet - there is no executor for pickup in this stack.
+you> What's on the table?
+In the kitchen: centre apple, centre (cup or fork or plate); not seen though expected: fork.
+```
+
+The middle turn is the loop being honest: `pickup` is in Laya's vocabulary
+but there is no grasp pipeline in this stack, so the resolver flags it
+unsupported, nothing is executed, and the reply says so rather than
+pretending a grasp happened.
+
+`step(utterance, state=None, agent=None)` returns the resolved intent, args,
+confidence, margin, the `room_nav` request token, the fresh state, and a
+`next` decision: `ask_clarification` when a scan finds several candidates or
+the resolver routed to review, `inspect` when expected objects were not seen
+(look again — do not conclude they are gone), `error` when the robot was
+asked and never reported a state (a `None` state is a failure to report,
+never a success), and `done` otherwise. `reply(result)` turns that into one
+sentence of deterministic template prose over the state's own
+`summary`/`missing` fields (`state.py` produces them for exactly this).
+
+What is **NOT** implemented, plainly: `pickup`/`drop` execution (no grasp
+pipeline — flagged unsupported, above), Qwen prose (the reply is a template;
+`loop._generate()` is the documented one-function seam where Qwen goes), and
+speech input (type your sentences; Whisper is not wired up).
+
+```bash
+python3 -m pytest sim/nav/test_loop.py -q   # 9 tests, fakes only, no sim
+```
+
 ## Flash
 
 "Flash" means two different things here, and only one exists on the hardware.
