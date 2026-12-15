@@ -16,3 +16,16 @@ sim/captures/state_*.json
 # Trained weights and generated datasets are build artefacts, not source.
 *.pt
 sim/datasets/
+
+# setup_all.sh lanes: uv already writes a `*` .gitignore inside each venv it
+# creates (verified: all four venvs carry one, contents ignored). These
+# entries are the explicit guard in case that file is ever deleted or a
+# venv is made some other way.
+/.venv-vision/
+/.venv-audio/
+/.venv-tts/
+
+# Downloaded artefacts setup_all.sh fetches: stock YOLO weights (~5 MB,
+# sim/weights/yolo26n.pt) and the piper voice (~63 MB, sim/voices/piper/).
+sim/weights/
+sim/voices/

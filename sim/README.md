@@ -35,6 +35,64 @@ window switcher (`Super`+`Tab`).
 
 See [Running it](#running-it) for the details.
 
+## Host setup: every proposal component, reproducibly
+
+The sim above is only one piece. `Docs/Proposal.md` also wants Laya (decision),
+Qwen via ollama (prose), YOLO (vision), Whisper (speech-to-text) and Piper
+(text-to-speech) on the PC beside the robot. All of it is installed and
+verified by one script, in the same pattern as `setup_laya.sh` (idempotent
+`uv` venvs, a real check per lane, a "done. Try:" epilogue):
+
+```bash
+./sim/setup_all.sh              # every lane, with downloads
+./sim/setup_all.sh --cpu        # CPU-only torch builds (laya, vision)
+./sim/setup_all.sh --no-model   # skip checkpoint/weight/voice downloads
+./sim/setup_all.sh --skip vision,tts   # skip named lane(s)
+```
+
+Each lane is separate on purpose, so dependency churn in one (ultralytics'
+torch, cTranslate2, piper's onnxruntime) cannot destabilise the working Laya
+environment:
+
+| venv | holds | why separate |
+|---|---|---|
+| `.venv` | laya 0.6.0 + torch + cv2 (owned by `setup_laya.sh`; `setup_all.sh` delegates to it) | the decision lane must not break when vision/audio churn |
+| `.venv-vision` | ultralytics 8.4.239 + torch cu129 | its torch/nvidia-* stack is the heaviest churn risk |
+| `.venv-audio` | faster-whisper 1.2.1 + ctranslate2 4.9.3, `av<17` pinned | cTranslate2 is self-contained; keeps PyTorch out of the audio lane |
+| `.venv-tts` | piper-tts 1.9.1 | onnxruntime-only; nothing else needs it |
+| *(no venv)* | ollama serving `qwen3.6:27b` (system service) | verified only — the script never pulls models; run `ollama pull qwen3.6:27b` yourself if absent |
+
+Downloads land in gitignored repo paths, not `/tmp` or the CWD: stock YOLO
+weights (~5 MB) in `sim/weights/yolo26n.pt` (the script `chdir`s there before
+`YOLO(...)`, because ultralytics downloads into the CWD), and the piper voice
+`en_US-lessac-medium` (~63 MB, `.onnx` + `.onnx.json`) in `sim/voices/piper/`.
+Verified by hand and now by the script: piper synthesises a sentence, whisper
+transcribes it back, non-empty (`base.en`, CPU/int8). piper-tts 1.9.1 warns
+`DeprecationWarning: The 'piper' package was renamed to 'piper_tts'` (seen on
+`import piper`); the script uses `from piper_tts import PiperVoice`.
+
+**Two honest limits the install does not fix:**
+
+* **Stock weights do not detect this scene.** Installing ultralytics only
+  proves the lane loads (`yolo26n.pt` constructs, 80 COCO classes). On
+  `sim/captures/nav_scan_kitchen.png` stock `yolo26n.pt` reports a single
+  "sports ball 0.51" and nothing else — flat-shaded primitives are not COCO.
+  Detection needs a model *trained* on sim data (`gen_dataset.py` +
+  `yolo train`); see [Real object detection](#real-object-detection-yolo).
+* **The lanes compete for the one GPU.** With `qwen3.6:27b` resident it holds
+  ~22 GB of the RTX 4090's 24 GB, and a YOLO CUDA run then fails with
+  `CUDA error: CUBLAS_STATUS_ALLOC_FAILED` (`device='cpu'` succeeds). So
+  `setup_all.sh` never runs CUDA inference (vision only constructs the
+  model; whisper is CPU/int8). Sequence GPU work: `ollama stop
+  qwen3.6:27b` before CUDA detection/training, or keep detection on CPU
+  while Qwen is resident.
+
+One pin worth knowing before you "upgrade" anything: faster-whisper 1.2.1
+with `av` 19.1.0 installs cleanly but fails at runtime with
+`TypeError: open() got an unexpected keyword argument 'metadata_errors'`;
+`av` 16.1.0 works, hence `av<17` in the audio lane (commented in
+`setup_all.sh`).
+
 ## The height constraint
 
 The camera sits on the end of the arm. Fully extended and pitched up it reaches
@@ -614,6 +672,11 @@ pipeline made concrete.
 ./sim/setup_laya.sh          # venv + laya + English checkpoint + a check
 ./sim/setup_laya.sh --cpu    # no GPU
 ```
+
+For every proposal component at once (Laya, YOLO, Whisper, Piper, ollama)
+use `./sim/setup_all.sh` instead — see [Host
+setup](#host-setup-every-proposal-component-reproducibly). It delegates the
+Laya lane to this script rather than duplicating it.
 
 This refuses to touch the ROS container on purpose. The proposal puts the
 decision model on the PC beside the LLM, and the container
