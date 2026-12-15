@@ -27,11 +27,13 @@ Env vars (all optional):
     ROBOT_LLM_URL      ollama base URL (default http://127.0.0.1:11434).
     ROBOT_LLM_TIMEOUT  hard per-call timeout in seconds (default 30).
 
-The 30 s default is sized from measurement on the RTX 4090: a warm
-``qwen3.6:27b`` answers one sentence in ~1.6 s, but a cold call (model
-just loaded, ~17 GB off disk) took ~18.7 s. 30 s covers that first call
-with headroom and still bounds a hung server. Lower it if a turn must
-never wait on prose; the template is always there.
+The 30 s default is a deliberate ceiling, not a typical wait. Measured on
+the RTX 4090, a cold ``qwen3:1.7b`` (default since the 27b was replaced)
+answered its first call in 1.12 s and warm calls in 0.07 s, so the bound
+is ~25x the worst case seen. It is left generous on purpose: it costs
+nothing when the model is healthy, and it still guarantees a hung server
+cannot hold a robot turn - ``reply()`` templates over a None. Tighten it
+with ROBOT_LLM_TIMEOUT if a turn must never wait on prose at all.
 """
 
 import json
@@ -40,12 +42,23 @@ import urllib.request
 
 __all__ = ['generate_sentence', 'MODEL']
 
-# The one place the model name lives. qwen3.6:27b (17 GB, Q4_K_M) is
-# already resident in the local ollama on the RTX 4090 (24 GB VRAM) -
-# `ollama list` evidence, chosen over the proposal's dated "Qwen 1.7b"
-# naming: far better prose, comfortably resident. Override with
-# ROBOT_LLM_MODEL without touching code.
-MODEL = 'qwen3.6:27b'
+# The one place the model name lives. ``qwen3:1.7b`` (1.4 GB on disk,
+# ~2.0 GB resident) is the default because this lane only ever turns one
+# state summary into one sentence - it does not need a large model, and a
+# big one is actively harmful here. Measured on the RTX 4090:
+#
+#     model        warm      cold load   VRAM resident
+#     qwen3.6:27b  0.44 s    15.3 s      23.5 GB of 24 GB
+#     qwen3:1.7b   0.07 s    1.12 s       2.0 GB
+#
+# The 27b left ~1 GB free, which starved every other CUDA lane: a YOLO
+# run alongside it died with ``CUDA error: CUBLAS_STATUS_ALLOC_FAILED``
+# (see sim/README.md), and its 15 s cold load is a stall in the middle of
+# a robot turn. Prose quality on this task is indistinguishable - both
+# return "I see a kitchen with a cup and a plate." - so the small model
+# wins on every axis that matters. Override with ROBOT_LLM_MODEL without
+# touching code, e.g. ROBOT_LLM_MODEL=qwen3.6:27b for a richer demo voice.
+MODEL = 'qwen3:1.7b'
 DEFAULT_BASE_URL = 'http://127.0.0.1:11434'
 DEFAULT_TIMEOUT_S = 30.0
 
