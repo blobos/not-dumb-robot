@@ -17,6 +17,7 @@ reach the executor.
 """
 
 import copy
+import json
 import os
 import sys
 
@@ -259,3 +260,97 @@ def test_generate_is_the_qwen_seam_and_none_means_template(monkeypatch):
     template = loop.reply(result)
     assert 'apple' in template and 'cup' in template and 'kitchen' in template
     assert loop.reply(result) == template  # deterministic on the fallback
+
+
+def _fake_transport(content, record=None):
+    """Fake ollama at llm.py's transport seam: records the request body
+    reply() actually sent, replies with canned ``content``."""
+    def _transport(url, body, timeout_s):
+        if record is not None:
+            record.update(url=url, timeout_s=timeout_s,
+                          payload=json.loads(body))
+        return json.dumps(dict(
+            message=dict(role='assistant', content=content),
+            done=True)).encode('utf-8')
+    return _transport
+
+
+def _reply_with_fake_qwen(monkeypatch, state, content, record=None):
+    """loop.reply() over ``state`` with the real llm.generate_sentence on a
+    fake transport (no server, no stubbed _generate): the request-body and
+    final-sentence assertions below pin the actual seam."""
+    import llm
+    monkeypatch.setenv('ROBOT_LLM', '1')
+    monkeypatch.setattr(llm, '_default_transport',
+                        _fake_transport(content, record))
+    result = dict(state=state, next='done', executed=False,
+                  unsupported=False)
+    return loop.reply(result)
+
+
+def test_reply_sends_exactly_one_instruction_prefix(monkeypatch):
+    # Regression pin for the double-prefix bug, asserted on the request body
+    # the fake transport receives (not the output string): loop.reply() used
+    # to add 'Say, in one sentence...' AND llm.py added it again. llm.py owns
+    # the instruction; reply() must hand it the bare state text.
+    record = {}
+    sentence = _reply_with_fake_qwen(
+        monkeypatch, copy.deepcopy(TABLE_STATE),
+        'In the kitchen there is an apple and a cup.', record)
+    assert sentence == 'In the kitchen there is an apple and a cup.'
+    user = [m['content'] for m in record['payload']['messages']
+            if m['role'] == 'user'][0]
+    assert user.count('Say, in one sentence') == 1
+    assert user.endswith(TABLE_STATE['summary'])
+
+
+def test_reply_generated_prose_keeps_the_missing_caveat(monkeypatch):
+    # The honesty feature: a state with non-empty missing must yield a
+    # sentence that still communicates the absence, even when the model
+    # words only what was seen. The caveat is appended deterministically
+    # by reply(), not left to the 1.7b (measured: it drops or inverts it).
+    sentence = _reply_with_fake_qwen(
+        monkeypatch, copy.deepcopy(MISSING_STATE),
+        'In the kitchen there is an apple and a cup.')
+    assert sentence == ('In the kitchen there is an apple and a cup, '
+                        'but fork was not seen though expected.')
+    assert 'not seen' in sentence and 'fork' in sentence
+
+
+def test_reply_missing_is_not_presented_as_present(monkeypatch):
+    # The measured failure modes, both pinned here: (1) handed the full
+    # summary the 1.7b either parrots the raw 'not seen though expected'
+    # tail or silently drops it - reply() strips any model-worded caveat
+    # and appends its own exactly once, so the missing item is named only
+    # negated, never doubled and never presented as seen by the caveat;
+    # (2) when the model omits the caveat entirely, reply() still appends.
+    echoed = _reply_with_fake_qwen(
+        monkeypatch, copy.deepcopy(MISSING_STATE),
+        'In the kitchen there is an apple and a cup; '
+        'not seen though expected: fork.')
+    assert echoed == ('In the kitchen there is an apple and a cup, '
+                      'but fork was not seen though expected.')
+    assert echoed.count('fork') == 1 and 'not seen though expected' in echoed
+
+    worded = _reply_with_fake_qwen(
+        monkeypatch, copy.deepcopy(MISSING_STATE),
+        'In the kitchen there is an apple and a cup, but fork was not '
+        'seen though expected.')
+    assert worded == echoed
+
+    omitted = _reply_with_fake_qwen(
+        monkeypatch, copy.deepcopy(MISSING_STATE),
+        'The robot sees an apple and a cup in the kitchen.')
+    assert omitted == ('The robot sees an apple and a cup in the kitchen, '
+                       'but fork was not seen though expected.')
+    assert omitted.count('fork') == 1 and 'not seen' in omitted
+
+
+def test_reply_caveat_mentions_every_missing_item_once(monkeypatch):
+    state = dict(copy.deepcopy(MISSING_STATE), missing=['fork', 'plate'])
+    sentence = _reply_with_fake_qwen(
+        monkeypatch, state, 'In the kitchen there is an apple and a cup.')
+    assert ('but fork and plate was not seen though expected'
+            in sentence)
+    assert sentence.count('fork') == 1 and sentence.count('plate') == 1
+

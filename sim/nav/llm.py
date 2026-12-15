@@ -121,7 +121,12 @@ def generate_sentence(state_text, *, timeout=None, transport=None):
     ``state_text`` is the only state grounding sent: typically the
     summary ``loop.reply()`` builds from ``state.py`` output, whose
     ``missing`` list names what was expected but not seen - absence the
-    system prompt forbids inventing into presence. ``timeout`` (seconds)
+    system prompt forbids inventing into presence. This function owns
+    the one instruction prefix (the ``Say, in one sentence...`` user
+    message below): callers pass bare state text, never a pre-instructed
+    prompt - the old double-prefix (caller wrapped it too) made the
+    model parrot the raw summary fragment instead of writing prose.
+    ``timeout`` (seconds)
     overrides ROBOT_LLM_TIMEOUT/DEFAULT_TIMEOUT_S; ``transport`` is an
     injected ``(url, body_bytes, timeout_s) -> bytes`` callable so tests
     need no server. Low temperature and a fixed seed keep a demo

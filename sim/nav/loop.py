@@ -20,6 +20,21 @@ them for exactly this) whenever ``_generate()`` returns None: lane
 disabled, ollama unreachable, model error, or timeout. That fallback is
 not vestigial; it is what keeps a turn alive when the prose lane is down.
 
+Two honesty invariants stay in ``reply()``, never delegated to the model
+(measured on ``qwen3:1.7b`` against the committed kitchen fixture: given
+the full summary it either parrots the fragment or replies 'The robot
+sees a cup, a fork, an apple, and a plate...' - silently presenting the
+missing fork as seen and collapsing every ``cup or fork or plate``
+ambiguity to a definite):
+
+* ``llm.py`` owns the one instruction prefix. ``reply()`` hands
+  ``_generate()`` bare state text; pre-wrapping it here (the old code)
+  double-prefixed the prompt and made the model echo the fragment.
+* The ``missing`` caveat is appended by ``reply()`` itself, over prose
+  generated from the seen-only fragment, with any caveat the model
+  worded anyway stripped first - so the absence is communicated exactly
+  once and a missing item is never presented as present.
+
 Boundaries stay separate: ``resolve`` and ``execute`` are injected so each
 is testable alone (``test_loop.py`` needs no sim, no checkpoint). Importing
 this module loads neither laya/torch nor ROS; the real executor is
@@ -162,21 +177,82 @@ def _join(names):
     return ', '.join(names[:-1]) + ' and ' + names[-1]
 
 
+def _seen_summary(state):
+    """The state's summary with its ``not seen though expected`` tail cut.
+
+    The tail is ``state.py``'s rendering of ``missing``; ``reply()``
+    re-appends that information deterministically (see
+    ``_with_missing_caveat``), so the model is only ever asked to word
+    what *was* seen - the one job a 1.7b does reliably.
+    """
+    return _summary_of(state).split('; not seen though expected')[0].strip()
+
+
+def _strip_model_caveat(generated, missing):
+    """Cut any caveat clause the model worded itself, at the first marker.
+
+    ``reply()`` owns the canonical caveat; a model-worded one (raw fragment
+    echo, or 'but X was not seen') would otherwise double it. Cuts at the
+    first of the known markers and trims the dangling separator/period.
+    """
+    text = generated
+    cut = len(text)
+    for marker in ('; not seen though expected', 'not seen though expected',
+                   'was not seen', 'were not seen'):
+        idx = text.lower().find(marker)
+        if idx != -1:
+            cut = min(cut, idx)
+    if cut < len(text):
+        text = text[:cut].rstrip(' ;,.')
+        # '…, but fork was not seen' cut at 'was not seen' leaves the
+        # dangling '…, but fork' subject fragment: drop it too, else the
+        # appended caveat doubles the item ('but fork, but fork was...').
+        lowered = text.lower()
+        for lead in (', but ', '; but ', ' but '):
+            idx = lowered.rfind(lead)
+            if idx != -1 and ' ' not in text[idx + len(lead):].strip():
+                text = text[:idx].rstrip(' ;,.')
+                break
+    return text
+
+
+def _with_missing_caveat(generated, missing):
+    """``generated`` prose + the one deterministic ``missing`` caveat.
+
+    No ``missing`` -> prose unchanged. Otherwise any caveat the model
+    added is stripped and ``but <items> was not seen though expected``
+    is appended exactly once, so the absence survives into the sentence
+    in readable form and a missing item is never presented as present
+    by the caveat itself.
+    """
+    if not missing:
+        return generated
+    body = _strip_model_caveat(generated, missing).rstrip('.!?').strip()
+    return '%s, but %s was not seen though expected.' % (body, _join(missing))
+
+
 def reply(result):
     """One sentence of plain English for the user, from a step() result.
 
     Prose from ``_generate`` (Qwen via ``llm.py``) when the lane answers,
     else the deterministic templates over the state's own fields below.
-    A failed step
+    ``llm.py`` owns the one instruction prefix, so ``_generate()`` gets
+    bare state text (the seen-only summary); the ``missing`` caveat is
+    appended deterministically via ``_with_missing_caveat`` - never left
+    to the model, which measuredly drops it or presents the missing item
+    as seen. A failed step
     (``next == 'error'`` or a None state after execution) says so plainly
     and borrows no summary from an earlier turn.
     """
     state = result.get('state')
-    prompt = _summary_of(state) or 'no state'
-    generated = _generate('Say, in one sentence, what the robot sees: %s'
-                          % prompt)
+    # Bare state text only: llm.py owns the single instruction prefix.
+    # The seen-only summary (no `missing` tail) is what gets worded; the
+    # caveat is appended deterministically below.
+    prompt = _seen_summary(state) or 'no state'
+    generated = _generate(prompt)
     if generated:
-        return generated
+        missing = list((state or {}).get('missing') or [])
+        return _with_missing_caveat(generated, missing)
 
     if result.get('next') == 'error' or \
             (result.get('executed') and state is None):

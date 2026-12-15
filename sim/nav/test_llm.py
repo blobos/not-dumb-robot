@@ -105,6 +105,23 @@ def test_import_does_not_connect():
     assert callable(llm.generate_sentence)
 
 
+def test_exactly_one_instruction_prefix_reaches_the_model():
+    # Regression pin (double-prefix bug): loop.reply() used to pre-wrap the
+    # summary in its own 'Say, in one sentence...' AND llm.py wrapped it
+    # again, so the wire saw the instruction twice and the 1.7b parroted the
+    # raw fragment. llm.py owns the instruction: the user message must carry
+    # it exactly once and contain the state text verbatim after it. Asserted
+    # on the request body, so rewording either side cannot silently re-form
+    # the double prefix without failing here.
+    record = {}
+    out = llm.generate_sentence(STATE, transport=ok_transport('Ok.', record))
+    assert out == 'Ok.'
+    user = [m['content'] for m in record['payload']['messages']
+            if m['role'] == 'user'][0]
+    assert user.count('Say, in one sentence') == 1
+    assert user.endswith(STATE)
+
+
 # ------------------------------------------------------------------- failures
 
 def test_timeout_returns_none():
