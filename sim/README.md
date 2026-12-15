@@ -346,6 +346,16 @@ docker exec jetrover_humble_dev bash -lc '
 Without sourcing the ROS environment, that one test skips: 51 passed,
 1 skipped.
 
+`test_actions.py` is the exception: it needs no container, no `cv2` and no
+model weights, so it runs on the host with the plain interpreter.
+
+```bash
+python3 sim/nav/test_actions.py     # 33 tests
+```
+
+The vision suite above still runs in the container (it needs `cv2`); the
+decision-model tests run wherever Python does.
+
 ## Vision without a waypoint: what is in this picture
 
 `detect.py` needs a waypoint, because it projects known world positions. That
@@ -532,6 +542,133 @@ the real camera and nothing else changes. Running the detector onboard (Jetson)
 versus on the PC does not change the code either: it is `cv2`/`numpy` and needs
 no GPU. A YOLO model is where that choice starts to matter, and it slots in
 behind the same two functions.
+
+## Decision model: Laya picks the next action
+
+Laya is not a chat model. It is a non-autoregressive **typed-decision
+engine**: you give it a state string and a dict of typed questions and it
+returns a label with calibrated probabilities, in one forward pass, generating
+nothing. So the integration is a fixed pipeline, not a conversation:
+
+```
+typed sentence  ->  Laya choice question  ->  one label + slots  ->  executor
+```
+
+That is the last arrow of the proposal's `CV -> updated state -> Laya`
+pipeline made concrete.
+
+### Install (on the PC, not the robot)
+
+```bash
+./sim/setup_laya.sh          # venv + laya + English checkpoint + a check
+./sim/setup_laya.sh --cpu    # no GPU
+```
+
+This refuses to touch the ROS container on purpose. The proposal puts the
+decision model on the PC beside the LLM, and the container
+(`osrf/ros:humble-desktop`) ships no Python packaging at all, so installing
+there would mean inventing one. Laya only ever reads the `state_*.json` the
+robot writes, so it does not need to be on the robot.
+
+`setup_laya.sh` uses `uv`, which is already on this host;
+`--torch-backend=auto` picks the CUDA build matching the machine or a CPU
+build with `--cpu`. It is idempotent, and `--no-model` skips the ~1.6 GB
+checkpoint download.
+
+### Run a decision
+
+```bash
+# a state the robot wrote (committed fixture, so this works with no sim running)
+.venv/bin/python sim/nav/decide.py "What's cooking?" \
+  --state sim/captures/state_kitchen.json
+
+# or describe a state on the command line
+.venv/bin/python sim/nav/decide.py "go to the kitchen" --room base
+.venv/bin/python sim/nav/decide.py --questions   # the question dict, no model
+```
+
+```
+action   ask_clarification  (route None, confidence 0.89)
+accepted yes
+latency  0.234s
+```
+
+Measured on this host, one decision over the committed kitchen state:
+
+| Device | Per decision |
+|---|---|
+| RTX 4090 | 0.24 s |
+| CPU (`--device cpu`) | 0.60 s |
+
+Two forward passes when the action needs a slot (the action, then the slot),
+one when it does not. The checkpoint is a 421M encoder, so CPU is workable but
+not free; pass `--device cpu` to avoid competing with the sim for the GPU.
+
+### The action vocabulary
+
+`sim/nav/actions.py` is the contract. The eight labels are the proposal's own
+list, and nothing outside the table can come back from the model:
+
+| Action | Kind | Slots | Executor |
+|---|---|---|---|
+| `inspect` | continues | `room` | yes |
+| `navigate` | continues | `room` | yes |
+| `pickup` | continues | `object` | **no** |
+| `drop` | continues | `object` | **no** |
+| `report` | terminal | - | LLM lane |
+| `ask_clarification` | terminal | - | LLM lane |
+| `chat` | terminal | - | LLM lane |
+| `stop` | terminal | - | LLM lane |
+
+Two details that are easy to get wrong:
+
+* **Descriptions are short on purpose.** Laya shares one option budget
+  (`head_max_len`, 192 tokens by default) across every option, and its own
+  docs put the cost plainly: "a 2-option question leaves 483 tokens for the
+  state and a 100-option one leaves 100". Eight descriptions of one clause
+  each leave the state room to be read. If the budget ever collapses two
+  options onto one token span, an action becomes unreachable, so `decide.py`
+  warns when Laya reports it in `usage["options"]`.
+* **`pickup` and `drop` are marked, not hidden.** The proposal defines them
+  and there is no grasp pipeline in this stack, so they stay in the vocabulary
+  with `capability='none'` and the decision comes back `accepted=False` with
+  the reason, rather than driving an arm that is not there.
+
+### How a decision is gated
+
+The safety property is that the robot only acts when Laya is sure, and asks
+otherwise. `decide()` returns `accepted`, and that is the only field the
+executor should branch on:
+
+* the classic encoder (the default) has no `route` field. Its abstention is
+  the documented `min_confidence=` gate, which stamps `abstention`
+  (`passed` / `abstained` / `unevaluated`) onto each answer. Anything but
+  `passed` is refused;
+* `--vega` adds `route` (`auto` / `review`), `abstain` and a conformal
+  `prediction_set`. Per the docs, gate on `route`, and treat a set of two or
+  more options as ambiguous no matter how high the top probability is;
+* `answer_confidence` is the calibrated number and the one that may gate.
+  `confidence` is normalized entropy and the docs call it **not calibrated**,
+  so it is ignored here even though it is present;
+* a slot is only asked for once its action is accepted, so the model is never
+  asked "which object" for a `stop`.
+
+The executed action maps onto `room_nav.py`'s existing request strings
+(`1`/`2`/`3` for the stops), so nothing else in the codebase has to learn the
+vocabulary. `actions.to_command()` is that seam; it returns `None` for
+anything that is not a drive, which is the caller's cue to send the turn to
+the LLM lane instead.
+
+### Tests
+
+```bash
+python3 sim/nav/test_actions.py     # 33 tests, no GPU, no weights
+```
+
+The vocabulary and the gate are tested against a stub agent, because the gate
+is the part that must not regress and loading weights to check it would make
+the suite slow and machine-dependent. The tests are as much about the refusals
+as the answers: a wrong `inspect` drives the robot somewhere.
 
 ## Flash
 

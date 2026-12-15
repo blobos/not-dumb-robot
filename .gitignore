@@ -5,7 +5,13 @@ __pycache__/
 # (nav_scan_*.png) are fixtures the tests depend on.
 sim/captures/scan_*.png
 sim/captures/snap*.png
+
+# Runtime state files are written beside each scan. One exception is kept as a
+# fixture: state_kitchen.json, because decide.py's documented example command
+# reads it and there is otherwise no state to try the decision model with
+# without running the sim first.
 sim/captures/state_*.json
+!sim/captures/state_kitchen.json
 
 # Trained weights and generated datasets are build artefacts, not source.
 *.pt

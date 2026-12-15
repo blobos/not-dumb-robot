@@ -1,0 +1,76 @@
+{
+  "room": "kitchen",
+  "object_count": 4,
+  "objects": [
+    {
+      "label": "plate",
+      "possible": [
+        "cup",
+        "fork",
+        "plate"
+      ],
+      "confidence": 1.0,
+      "position": {
+        "where": "centre",
+        "up_down": "upper"
+      },
+      "source": "palette"
+    },
+    {
+      "label": "fork",
+      "possible": [
+        "cup",
+        "fork",
+        "plate"
+      ],
+      "confidence": 1.0,
+      "position": {
+        "where": "left",
+        "up_down": "upper"
+      },
+      "source": "palette"
+    },
+    {
+      "label": "apple",
+      "possible": [
+        "apple"
+      ],
+      "confidence": 0.87,
+      "position": {
+        "where": "centre",
+        "up_down": "upper"
+      },
+      "source": "palette"
+    },
+    {
+      "label": "fork",
+      "possible": [
+        "cup",
+        "fork",
+        "plate"
+      ],
+      "confidence": 0.57,
+      "position": {
+        "where": "right",
+        "up_down": "upper"
+      },
+      "source": "palette"
+    }
+  ],
+  "labels": [
+    "apple",
+    "cup",
+    "fork",
+    "plate"
+  ],
+  "expected": [
+    "apple",
+    "cup",
+    "fork",
+    "plate"
+  ],
+  "missing": [],
+  "summary": "in the kitchen: centre (cup or fork or plate), left (cup or fork or plate), centre apple, right (cup or fork or plate)",
+  "source": "palette",
+  "at": "2026-12-15T23:02:05"
+}
