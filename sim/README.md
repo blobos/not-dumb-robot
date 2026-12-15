@@ -835,12 +835,93 @@ template prose over the state's own `summary`/`missing` fields
 (`state.py` produces them for exactly this).
 
 What is **NOT** implemented, plainly: `pickup`/`drop` execution (no grasp
-pipeline — flagged unsupported, above) and speech input (type your
-sentences; Whisper is not wired up).
+pipeline — flagged unsupported, above).
 
 ```bash
 python3 -m pytest sim/nav/test_loop.py -q   # 9 tests, fakes only, no sim
 python3 -m pytest sim/nav/test_llm.py -q    # prose lane, fake transport
+python3 -m pytest sim/nav/test_audio.py -q  # speech lanes, fakes only
+```
+
+#### Speech in/out: Whisper hears, Piper speaks, Laya still decides
+
+The proposal's top lane (`User (Whisper) -> Laya -> ...`) is now wired
+around the loop, in two stdlib-only modules — `sim/nav/stt.py` (in)
+and `sim/nav/tts.py` (out) — with the flags living in `loop.py`'s CLI
+behind `ask.sh`. **Shape chosen: (b) helper modules + a thin hook**,
+not a bash-only flag in `ask.sh`, because the pieces that matter —
+recording, the empty/garbage re-ask, confirm-before-execute — must be
+fakeable and testable without a microphone or the sim, and that logic
+only exists if it is Python. `ask.sh` itself is unchanged apart from
+its header: it already execs `loop.py "$@"`, so every flag below
+passes straight through.
+
+**Invocation boundary: subprocess into the per-lane venvs.** `stt.py`
+runs in the Laya venv but imports no audio; transcription is
+`.venv-audio/bin/python sim/nav/stt.py _worker <wav> <model>` (the only
+place `faster_whisper` is imported), recording is an `arecord`
+subprocess. `tts.py` mirrors it into `.venv-tts` (the only place
+`piper_tts` is imported) plus the first available player
+(ffplay/paplay/pw-play/aplay). A shared venv was rejected — the same
+reason `setup_all.sh` splits lanes: faster-whisper/ctranslate2/av and
+piper's onnxruntime churn against the Laya env's torch stack, and
+`setup_laya.sh`'s `.venv` must stay exactly as that script leaves it.
+With subprocess seams, a dead audio lane can only ever mean "no
+transcript / no voice this turn", never a broken loop environment.
+
+| Piece | Behaviour |
+|---|---|
+| STT in | `stt.listen()` — fixed-length `arecord` clip (16 kHz mono, `--seconds` / `ROBOT_STT_SECONDS`, default 5 s), then `.venv-audio` faster-whisper (`base.en`, CPU/int8, mirroring `setup_all.sh`) |
+| Garbage gate | `stt.is_usable()` refuses empty/punctuation-only text, bare Whisper hallucinations ("Thank you", "Please subscribe", …), and long word-salad. A refusal re-records (mic) or runs nothing (`--wav`). Plausible-but-wrong text is never rewritten — it is shown to you instead |
+| Confirm | Heard text is always printed (`you (heard): …`) and needs `y` before `step()` sees it; anything else typed at the prompt is treated as your correction and re-gated. `--yes` skips the prompt for `--wav` runs only — never the garbage gate, never the mic path. Typed input is trusted as before |
+| TTS out | Speaks exactly what `reply()` returned — Qwen prose when that lane answers, the template otherwise; the prose lane's on/off state is invisible here. Printed first, always; then voiced when on |
+| TTS enable | `--speak` or `ROBOT_TTS=1`; `ROBOT_TTS=0` hard-off beats `--speak` (like `ROBOT_LLM=0`). Default off: `ask.sh` stays text-first |
+
+**Fail-soft, asymmetrically — on purpose.** TTS failures (no voice
+model, no venv, no player, no audio device, timeout) print one `TTS: …`
+line to stderr and the turn ends with the sentence already printed;
+`tts.speak()` never raises. STT is opt-in, so it may fail loudly with
+`STTError` — `loop._main` catches it, prints it, and executes nothing.
+The asymmetry follows the risk: speech out moves nothing, speech in
+can move a robot.
+
+```bash
+./sim/ask.sh --voice                    # speak one clip, confirm, run
+./sim/ask.sh --wav clip.wav             # transcribe a file, confirm, run
+./sim/ask.sh --wav clip.wav --yes       # …without the prompt (garbage still refused)
+./sim/ask.sh --speak "what's on the table"        # speak the reply too
+ROBOT_TTS=1 ./sim/ask.sh "what's on the table"    # same, via env
+./sim/ask.sh --wav clip.wav --speak               # ears and voice together
+python3 sim/nav/stt.py clip.wav         # just transcribe (no sim needed)
+python3 sim/nav/tts.py "hello robot"    # just speak (soft-fails to stderr)
+```
+
+Env vars: `ROBOT_STT_MODEL` (default `base.en`), `ROBOT_STT_PYTHON`,
+`ROBOT_STT_DEVICE` (arecord device), `ROBOT_STT_SECONDS`;
+`ROBOT_TTS_VOICE` (voice path — searched after the explicit/env value:
+`sim/voices/piper/en_US-lessac-medium.onnx`, then
+`/tmp/piper_voices/`, where this host's hand-verified round trip put
+the model), `ROBOT_TTS_PYTHON`, `ROBOT_TTS_TIMEOUT` (default 60 s).
+
+**Honest limit — the mic was not verified here (2026-12-16).** This PC
+has capture devices (`arecord -l`: webcam, PCH) and `arecord` records,
+but no user speech was ever captured, so `--voice` recording quality,
+device defaults, and clip timing are unverified on real speech. What
+is verified live on this host: the full `--wav` path (piper WAV →
+transcript shown → confirm → Laya resolves → reply) and the piper →
+whisper round trip as an automated test. The record/transcribe
+functions are injectable seams (`record_fn`/`transcribe_fn`), which is
+what the tests fake; `--wav` exists precisely so the loop above the
+microphone can be exercised and demoed without one. The committed
+fixture question: the round-trip WAV (~155 KB here) is **generated at
+test time and not committed** — generation is what `setup_all.sh`'s
+e2e lane already proves, and a committed WAV would only rot.
+
+```bash
+python3 -m pytest sim/nav/test_audio.py -q
+ROBOT_AUDIO_LIVE=1 python3 -m pytest sim/nav/test_audio.py -k live -v
+# ^ piper speaks, whisper hears it back; skips cleanly when the venvs,
+#   voice, or whisper model are absent, so the base suite needs no audio.
 ```
 
 ### Prose lane: Qwen words the state, Laya still picks the action

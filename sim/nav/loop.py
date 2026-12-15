@@ -24,6 +24,16 @@ Boundaries stay separate: ``resolve`` and ``execute`` are injected so each
 is testable alone (``test_loop.py`` needs no sim, no checkpoint). Importing
 this module loads neither laya/torch nor ROS; the real executor is
 imported lazily, only when a step executes something.
+
+Audio lanes (``stt.py``/``tts.py``, both stdlib-only clients that
+subprocess into ``.venv-audio``/``.venv-tts`` - see those modules for
+the boundary decision): speech in is opt-in (``--voice``/``--wav`` in
+``_main``) and gated - the transcript is shown, empty/garbage is
+re-asked rather than executed, and anything heard needs a "yes" before
+it reaches ``step()`` (typed input is trusted as before). Speech out
+(``--speak``/``ROBOT_TTS=1``) voices whatever ``reply()`` returned and
+fails soft to the printed sentence. Neither lane decides anything:
+STT produces text for Laya, TTS only reads finished prose.
 """
 
 import os
@@ -216,23 +226,153 @@ def reply(result):
     return 'Done.'
 
 
-def _main(argv):
-    """CLI behind ./sim/ask.sh: one utterance, or a REPL with no argument."""
-    import argparse
+def _speak_reply(text, force=False):
+    """Voice ``text`` via tts.py when the lane is on; never raises.
+
+    The sentence was already printed by the caller, so any failure
+    (lane off, no voice/venv/player/device) is just a stderr line from
+    tts.speak and the turn ends as it would without TTS. Imported
+    lazily like execute/llm so importing loop loads no audio stack.
+    """
+    try:
+        import tts
+        return bool(tts.speak(text, force=force))
+    except Exception:
+        return False
+
+
+def _prompt(prompt):
+    """The confirm prompt, via builtins.input at call time (testable)."""
+    return input(prompt)
+
+
+def _confirm_transcript(transcript, input_fn=None, print_fn=print,
+                        assume_yes=False):
+    """Show + confirm a heard transcript before it may reach step().
+
+    Returns the transcript to execute, or '' when it is unusable
+    (empty/garbage - stt.is_usable) or the user says no. ``assume_yes``
+    (--yes) skips only the prompt, never the usability gate: a garbage
+    file transcript is refused even with --yes. The user may also edit
+    on the spot: anything other than y/empty is treated as their
+    corrected text (and re-gated), which is the cheapest recovery from
+    a mishearing. Typed REPL input never passes through here.
+    """
+    import stt
+    print_fn('you (heard): %s' % (transcript or '(nothing)'))
+    if not stt.is_usable(transcript):
+        print_fn('I could not make that out - nothing run. '
+                 'Try --voice again, or type the command.')
+        return ''
+    if assume_yes:
+        return transcript
+    try:
+        answer = (input_fn or _prompt)('run "%s"? [y/N] ' % transcript)
+    except (EOFError, KeyboardInterrupt):
+        print_fn()
+        return ''
+    answer = str(answer).strip()
+    if answer.lower() in ('y', 'yes'):
+        return transcript
+    if answer and answer.lower() not in ('n', 'no'):
+        # On-the-spot correction: trust it like typed input, but gate it.
+        if stt.is_usable(answer):
+            return answer
+        print_fn('I could not make that out either - nothing run.')
+        return ''
+    print_fn('Okay, not running that.')
+    return ''
+
+
+def _run_turn(utterance, state, args, step_fn=None, input_fn=input,
+              print_fn=print):
+    """One CLI turn: print reply(), optionally speak it, honour --json.
+
+    The sentence always prints first; TTS (when on) only voices what
+    was printed, so a dead/absent audio lane can never hide a reply.
+    Returns (result, exit_code). ``step_fn``/``input_fn``/``print_fn``
+    are the test seams (``input_fn`` is unused here; kept for symmetry).
+    """
     import json
+    fn = step_fn or step
+    result = fn(utterance, state=state)
+    sentence = reply(result)
+    print_fn(sentence)
+    _speak_reply(sentence, force=args.speak)
+    if args.json:
+        print_fn(json.dumps(result, indent=2, default=str))
+    code = 1 if result.get('next') == 'error' else 0
+    return result, code
+
+
+def _voice_utterance(args):
+    """Text to execute from --voice/--wav, or '' (nothing may run).
+
+    --voice records a clip and transcribes it (stt.listen: shown,
+    re-asked on garbage, confirmed); --wav transcribes a file
+    (stt.transcribe) then passes the same show/confirm gate
+    (_confirm_transcript, --yes skips only the prompt). STTError is
+    reported plainly here; the caller executes nothing on ''.
+    """
+    import stt
+    try:
+        if args.wav:
+            transcript = stt.transcribe(args.wav)
+            return _confirm_transcript(transcript, assume_yes=args.yes)
+        # --voice: listen() owns show/re-ask/confirm (and always asks).
+        return stt.listen(seconds=args.seconds)
+    except stt.STTError as exc:
+        print('error: %s - nothing run. Type the command instead.' % exc,
+              file=sys.stderr)
+        return ''
+
+
+def _main(argv):
+    """CLI behind ./sim/ask.sh: one utterance, or a REPL with no argument.
+
+    Speech in is opt-in: ``--voice`` records one clip, ``--wav FILE``
+    transcribes a recording; either way the transcript is shown and
+    confirmed before it executes (``--yes`` skips the prompt for file
+    runs). Speech out: ``--speak`` (or ROBOT_TTS=1) voices reply()'s
+    sentence after printing it, failing soft to the printed text.
+    Typed input (argument or REPL) is unchanged and unconfirmed.
+    """
+    import argparse
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument('utterance', nargs='*', help='what to say, quoted')
     ap.add_argument('--json', action='store_true',
                     help='also print the step() result as JSON')
+    ap.add_argument('--voice', action='store_true',
+                    help='record one clip (arecord), transcribe, confirm, '
+                         'then run it')
+    ap.add_argument('--wav', metavar='FILE',
+                    help='transcribe this WAV file instead of typing '
+                         '(shown + confirmed; use --yes to skip the prompt)')
+    ap.add_argument('--seconds', type=int, default=None,
+                    help='--voice clip length in seconds '
+                         '(default: ROBOT_STT_SECONDS or 5)')
+    ap.add_argument('--yes', action='store_true',
+                    help='with --wav: run a usable transcript without '
+                         'asking (garbage is still refused)')
+    ap.add_argument('--speak', action='store_true',
+                    help='also speak the reply (needs ROBOT_TTS != 0; '
+                         'fails soft to the printed sentence)')
     args = ap.parse_args(argv)
+    if args.voice and args.wav:
+        ap.error('--voice and --wav are alternatives, not both')
+    if args.utterance and (args.voice or args.wav):
+        ap.error('give the utterance OR --voice/--wav, not both')
 
     state = None
+    if args.voice or args.wav:
+        utterance = _voice_utterance(args)
+        if not utterance:
+            return 2  # heard nothing usable / user said no: run nothing
+        _result, code = _run_turn(utterance, state, args)
+        return code
     if args.utterance:
-        result = step(' '.join(args.utterance), state=state)
-        print(reply(result))
-        if args.json:
-            print(json.dumps(result, indent=2, default=str))
-        return 1 if result.get('next') == 'error' else 0
+        _result, code = _run_turn(' '.join(args.utterance), state, args)
+        return code
 
     print("Ask the robot something (blank line or Ctrl-D to quit).")
     while True:
@@ -243,11 +383,8 @@ def _main(argv):
             break
         if not line.strip():
             break
-        result = step(line, state=state)
+        result, _code = _run_turn(line, state, args)
         state = result.get('state')
-        print(reply(result))
-        if args.json:
-            print(json.dumps(result, indent=2, default=str))
     return 0
 
 

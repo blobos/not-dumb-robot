@@ -3,6 +3,14 @@
 #
 #   ./sim/ask.sh "what's on the table"   # one utterance, one sentence back
 #   ./sim/ask.sh                        # REPL prompt
+#   ./sim/ask.sh --voice                 # speak it (needs a mic; confirm first)
+#   ./sim/ask.sh --wav clip.wav [--yes]  # transcribe a recording, confirm, run
+#   ./sim/ask.sh --speak "what's there"  # also speak the reply (ROBOT_TTS=1 too)
+#
+# Audio (sim/nav/stt.py + tts.py): the transcript is always shown and
+# confirmed before anything executes; empty/garbage is re-asked, never
+# run. --wav is the mic-free path (this PC has no verified mic - see
+# sim/README.md "Speech in/out"). TTS fails soft to the printed reply.
 #
 # Run ./sim/run.sh first (terminal 1) - without the sim up this fails with
 # instructions instead of hanging. Laya lives on this host, beside the LLM
