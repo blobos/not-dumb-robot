@@ -43,13 +43,13 @@ import sys
 ACTIONS = {
     'inspect': dict(
         terminal=False,
-        what='move to a room and scan its surface for objects',
+        what='look at a table or room to find what is on it',
         args=('room',),
         capability='sim',
     ),
     'navigate': dict(
         terminal=False,
-        what='drive to a location without scanning it',
+        what='go to a place without looking at anything there',
         args=('room',),
         capability='sim',
     ),
@@ -67,13 +67,13 @@ ACTIONS = {
     ),
     'report': dict(
         terminal=True,
-        what='tell the user what the camera saw',
+        what='recount what the camera already saw',
         args=(),
         capability='sim',
     ),
     'ask_clarification': dict(
         terminal=True,
-        what='ask the user which object or room they meant',
+        what='the request is too vague',
         args=(),
         capability='sim',
     ),
@@ -85,7 +85,7 @@ ACTIONS = {
     ),
     'stop': dict(
         terminal=True,
-        what='end the task and do nothing further',
+        what='quit, nothing more to do',
         args=(),
         capability='sim',
     ),
