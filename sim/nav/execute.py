@@ -32,6 +32,32 @@ drive.sh uses for proof-frame copy-back.
 
 No ROS is imported here and nothing is sourced on the host: Laya and this
 loop live on the PC (Docs/Proposal.md), ROS lives in the container.
+
+Bounded, orphan-free execution (fail fast when nothing is listening):
+
+There is deliberately no ``send()`` / ``ros2 topic pub`` in this version -
+the one-shot ``room_nav.py <token>`` above replaced it. The orphan bug that
+design had (host ``subprocess.run(timeout=)`` killing only the local
+``docker exec`` client while the in-container process survived) applies
+here to ``room_nav.py`` itself, so every long-running in-container command
+is wrapped in GNU ``timeout -k <kill-after> <secs>`` *inside* the
+container: the process cannot outlive its bound even if the host side
+dies first. The host timeout is a slightly larger backstop only.
+``docker_exec`` surfaces a host timeout as ``ExecutorTimeoutError``
+instead of swallowing it into ``None``; ``run()`` keeps its
+``dict | None`` contract for ``loop`` but records the reason on
+``run.last_error`` so the CLI can say why (naming both likely causes - no
+subscriber / slow-or-hung scan - when they cannot be told apart).
+
+For drivers that *do* publish to ``/room_nav/request`` (e.g. the
+``send()`` bridge in commit 9a0aff9, not merged here),
+``subscriber_count()`` / ``require_subscriber()`` provide the preflight:
+``ros2 topic info -v`` parsed for the subscription count, ``0`` for an
+unknown topic, ``None`` when the graph cannot be read in time. A
+preflight alone races a listener dying between check and publish, which
+is why the publish itself still needs the in-container ``timeout``;
+``require_subscriber`` raises ``NoSubscriberError`` only on a definite
+``0``, and times out naming both possibilities otherwise.
 """
 
 import json
@@ -44,19 +70,73 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
-__all__ = ['run', 'sim_running']
+__all__ = [
+    'run', 'sim_running', 'docker_exec',
+    'ExecutorError', 'ExecutorTimeoutError', 'NoSubscriberError',
+    'DEFAULT_CONTAINER', 'REQUEST_TOPIC', 'DEFAULT_TIMEOUT',
+    'build_pub_command', 'subscriber_count', 'require_subscriber',
+]
 
 DEFAULT_CONTAINER = 'jetrover_humble_dev'
 NAV_DIR = '/root/ros2_ws/src/robot_gazebo/nav'
 CAPTURES_DIR = NAV_DIR + '/../captures'
 SCRATCH_DIR = '/tmp/loop_captures'
+REQUEST_TOPIC = '/room_nav/request'
 # One scan can drive a minute or more; room_nav's own timeouts sum to a few
 # minutes for the living room's two views. Generous, but finite: a hung
 # robot must come back as None, not hang the conversation.
 DEFAULT_TIMEOUT = 300
+# Publication to a topic with no subscriber blocks forever (ros2 waits for
+# a matching subscription); the in-container bound for one publish.
+DEFAULT_PUB_TIMEOUT = 10
+DEFAULT_PREFLIGHT_TIMEOUT = 15
+# GNU timeout sends TERM first, then KILL this many seconds later.
+KILL_GRACE = 2
+# Host-side backstop: slightly longer than the in-container bound (so the
+# container's `timeout` reports first, with its exit code), leaving room
+# for `docker exec` startup. Bounds the host even if the container-side
+# timeout is missing/hung; the in-container wrapper is the orphan guarantee.
+_HOST_SLACK = 15
 
 _ROS_SETUP = ('source /opt/ros/humble/setup.bash && '
               'source /root/ros2_ws/install/setup.bash')
+
+
+class ExecutorError(RuntimeError):
+    """The docker-exec bridge failed to carry out a command."""
+
+
+class ExecutorTimeoutError(ExecutorError):
+    """A `docker exec` call exceeded its (host-side backstop) timeout."""
+
+
+class NoSubscriberError(ExecutorError):
+    """Nothing is subscribed to /room_nav/request: a publish would hang."""
+
+
+def _secs(value):
+    """Format a timeout bound for GNU `timeout` (int-like when whole)."""
+    value = float(value)
+    return str(int(value)) if value == int(value) else repr(value)
+
+
+def _bounded(command, secs):
+    """Wrap *command* in an in-container hard bound."""
+    return 'timeout -k %s %s %s' % (_secs(KILL_GRACE), _secs(secs), command)
+
+
+def build_pub_command(token, secs=DEFAULT_PUB_TIMEOUT):
+    """The bounded in-container publish of *token* to /room_nav/request.
+
+    This is the (a) half of the fix for any publish-based driver: GNU
+    ``timeout -k`` inside the container, so the publisher is TERM/KILLed
+    at the bound no matter what happens host-side. ``run()`` below does
+    not publish (it launches room_nav.py one-shot), but it applies the
+    same wrapper to that process.
+    """
+    return _bounded(
+        "ros2 topic pub --once %s std_msgs/msg/String '{data: \"%s\"}'"
+        % (REQUEST_TOPIC, token), secs)
 
 
 def _docker():
@@ -68,13 +148,88 @@ def _container_of(container):
 
 
 def docker_exec(container, command, timeout=None, capture=True):
-    """``docker exec <container> bash -lc <command>``; never raises."""
+    """``docker exec <container> bash -lc <command>``.
+
+    Returns the CompletedProcess, or None when docker itself cannot run.
+    A host-side timeout raises ``ExecutorTimeoutError`` instead of being
+    swallowed as None: killing the local ``docker exec`` client does not
+    kill the process inside the container (verified live - the
+    in-container publisher survived as an orphan), so callers must not
+    mistake "host gave up" for "command finished". Long-running commands
+    carry their orphan guarantee from the in-container ``timeout``
+    wrapper; this timeout is only the host backstop.
+    """
     argv = [_docker(), 'exec', container, 'bash', '-lc', command]
     try:
         return subprocess.run(argv, capture_output=capture, text=True,
                               timeout=timeout)
-    except (OSError, subprocess.SubprocessError):
+    except subprocess.TimeoutExpired as exc:
+        raise ExecutorTimeoutError(
+            'docker exec in %r timed out after %ss (host backstop; the '
+            'in-container process is bounded by its own `timeout`): %s'
+            % (container, timeout, command)) from exc
+    except OSError:
         return None
+
+
+def _subscriber_count_from(topic_info_text):
+    """Subscription count parsed from ``ros2 topic info -v``, or None."""
+    import re
+    match = re.search(r'Subscription count:\s*(\d+)',
+                      topic_info_text or '')
+    return int(match.group(1)) if match else None
+
+
+def subscriber_count(container=None, topic=REQUEST_TOPIC,
+                     timeout=DEFAULT_PREFLIGHT_TIMEOUT):
+    """(b) preflight: subscribers on *topic* in the container.
+
+    Returns the count, ``0`` when the topic is unknown (nothing is
+    listening - ``ros2 topic info`` then exits 1 with "Unknown topic"),
+    or None when the graph cannot be read within *timeout* (docker
+    missing, container down, ROS graph slow). Never guesses: None means
+    "unknown", 0 means "definitely nobody".
+    """
+    container = _container_of(container)
+    cmd = _bounded('ros2 topic info %s -v' % topic, timeout)
+    try:
+        proc = docker_exec(container, '%s && %s' % (_ROS_SETUP, cmd),
+                           timeout=timeout + KILL_GRACE + _HOST_SLACK)
+    except ExecutorTimeoutError:
+        return None
+    if proc is None:
+        return None
+    text = (proc.stdout or '') + (proc.stderr or '')
+    if proc.returncode == 0:
+        return _subscriber_count_from(proc.stdout or '')
+    if 'Unknown topic' in text:
+        return 0
+    return None
+
+
+def require_subscriber(container=None, topic=REQUEST_TOPIC,
+                       timeout=DEFAULT_PREFLIGHT_TIMEOUT):
+    """Fail fast with ``NoSubscriberError`` if nothing listens on *topic*.
+
+    Only a definite 0 raises ``NoSubscriberError``. An unreadable graph
+    (None) raises ``ExecutorTimeoutError`` naming both possibilities -
+    no subscriber, or a slow/unresponsive ROS graph - because they
+    cannot be told apart from here. Returns the count when >= 1. Note
+    the race this cannot close: a listener can die between this check
+    and a publish, which is what the in-container ``timeout`` is for.
+    """
+    count = subscriber_count(container, topic=topic, timeout=timeout)
+    if count is None:
+        raise ExecutorTimeoutError(
+            'could not determine subscribers on %s within %ss: either '
+            'nothing is listening (no subscriber) or the ROS graph / '
+            'docker exec is slow or unresponsive' % (topic, timeout))
+    if count == 0:
+        raise NoSubscriberError(
+            'nothing is listening on %s (0 subscribers): a '
+            '`ros2 topic pub --once` there would block until its timeout; '
+            'start the listener (room_nav) first' % topic)
+    return count
 
 
 def sim_running(container=None):
@@ -85,8 +240,12 @@ def sim_running(container=None):
     what a scan actually needs.
     """
     container = _container_of(container)
-    proc = docker_exec(container,
-                       _ROS_SETUP + ' && timeout 15 ros2 topic list')
+    try:
+        proc = docker_exec(container,
+                           _ROS_SETUP + ' && timeout -k 2 15 ros2 topic list',
+                           timeout=15 + KILL_GRACE + _HOST_SLACK)
+    except ExecutorTimeoutError:
+        return False
     if proc is None or proc.returncode != 0:
         return False
     return '/depth_cam/depth_cam' in (proc.stdout or '')
@@ -117,8 +276,11 @@ def _token_of(resolved):
 def _load_state(container, name, timeout=30):
     """The state JSON room_nav wrote for ``name`` this run, parsed, or None."""
     dest = os.path.join(SCRATCH_DIR, name)
-    proc = docker_exec(container, 'cat ' + dest, timeout=timeout,
-                       capture=True)
+    try:
+        proc = docker_exec(container, 'cat ' + dest, timeout=timeout,
+                           capture=True)
+    except ExecutorTimeoutError:
+        return None
     if proc is None or proc.returncode != 0 or not (proc.stdout or '').strip():
         return None
     try:
@@ -142,26 +304,66 @@ def run(resolved, container=None, timeout=DEFAULT_TIMEOUT):
     living room scans twice (couch then TV). The state that describes the
     room after a stop is the *last* view's, so prefer it - same file stem
     room_nav used in that run.
+    Orphan bound: ``room_nav.py`` runs under in-container
+    ``timeout -k <grace> <timeout>`` (candidate a), so it cannot outlive
+    *timeout* even if this host process dies; the host timeout is a
+    slightly longer backstop (``ExecutorTimeoutError``). A preflight on
+    /room_nav/request is deliberately NOT consulted here: this design
+    launches its own ``room_nav.py``, so the topic is legitimately
+    absent before the run (candidate b would false-fail every call) -
+    ``require_subscriber`` is for publish-based drivers instead.
+    ``run.last_error`` is set on every path: None on success, else a
+    message naming the likely cause.
     """
+    run.last_error = None
     if not resolved or resolved.get('unsupported'):
+        run.last_error = 'unsupported or empty resolved action; nothing executed'
         return None
     token = _token_of(resolved)
     if not token:
+        run.last_error = 'no room_nav token for this action; nothing executed'
         return None
     container = _container_of(container)
     if not sim_running(container):
+        run.last_error = ('sim not running (no /depth_cam/depth_cam in '
+                          'the container; start it with ./sim/run.sh)')
         return None
     room = _room_of(resolved)
 
-    docker_exec(container,
-                'rm -rf %s && mkdir -p %s && touch /tmp/loop_marker'
-                % (SCRATCH_DIR, SCRATCH_DIR))
-    proc = docker_exec(
-        container,
-        '%s && cd %s && CAPTURE_DIR=%s exec python3 room_nav.py %s'
-        % (_ROS_SETUP, NAV_DIR, SCRATCH_DIR, token),
-        timeout=timeout)
-    if proc is None or proc.returncode != 0:
+    try:
+        docker_exec(container,
+                    'rm -rf %s && mkdir -p %s && touch /tmp/loop_marker'
+                    % (SCRATCH_DIR, SCRATCH_DIR))
+    except ExecutorTimeoutError as exc:
+        run.last_error = str(exc)
+        return None
+    scan = _bounded('python3 room_nav.py %s' % token, timeout)
+    try:
+        proc = docker_exec(
+            container,
+            '%s && cd %s && CAPTURE_DIR=%s exec %s'
+            % (_ROS_SETUP, NAV_DIR, SCRATCH_DIR, scan),
+            timeout=timeout + KILL_GRACE + _HOST_SLACK)
+    except ExecutorTimeoutError as exc:
+        run.last_error = (
+            '%s; the scan was bounded in-container by `timeout -k %s %s`, '
+            'so no room_nav.py publisher/scan survives'
+            % (exc, _secs(KILL_GRACE), _secs(timeout)))
+        return None
+    if proc is None:
+        run.last_error = 'docker unavailable; scan never started'
+        return None
+    if proc.returncode != 0:
+        detail = ((proc.stderr or '') + (proc.stdout or '')).strip()
+        if proc.returncode == 124:
+            run.last_error = ('scan timed out after %ss: either nothing '
+                              'was listening / ready (no subscriber, sim '
+                              'not up) or the scan was slow or hung; the '
+                              'in-container `timeout` reaped it, no orphan '
+                              'survives' % _secs(timeout))
+        else:
+            run.last_error = ('room_nav.py failed (exit %d): %s'
+                              % (proc.returncode, detail or '(no output)'))
         return None
 
     names = []
@@ -176,6 +378,7 @@ def run(resolved, container=None, timeout=DEFAULT_TIMEOUT):
         state = _load_state(container, name)
         if state is not None:
             return state
+    run.last_error = 'scan finished without a readable fresh state'
     return None
 
 
@@ -185,7 +388,21 @@ def _main(argv):
     ap.add_argument('token', nargs='?', help='room_nav token (1/2/3) or room')
     ap.add_argument('--check', action='store_true',
                     help='report whether the sim is running, then exit')
+    ap.add_argument('--check-subscriber', action='store_true',
+                    help='report subscribers on /room_nav/request only '
+                         '(publish-driver preflight; run() does not use it)')
     args = ap.parse_args(argv)
+    if args.check_subscriber:
+        try:
+            count = require_subscriber()
+        except NoSubscriberError as exc:
+            print(str(exc))
+            return 1
+        except ExecutorTimeoutError as exc:
+            print(str(exc))
+            return 1
+        print('listening: %d subscriber(s) on %s' % (count, REQUEST_TOPIC))
+        return 0
     if args.check or not args.token:
         up = sim_running()
         print('sim running' if up else
@@ -196,9 +413,14 @@ def _main(argv):
                                                             args.token)
     resolved = dict(intent='inspect', args=dict(room=args.token), command=token,
                     unsupported=False)
-    state = run(resolved)
+    try:
+        state = run(resolved)
+    except ExecutorTimeoutError as exc:
+        print('no fresh state: %s' % exc)
+        return 1
     if state is None:
-        print('no fresh state (sim not running or scan failed)')
+        print('no fresh state: %s' % (getattr(run, 'last_error', None)
+                                      or 'sim not running or scan failed'))
         return 1
     print(json.dumps(state, indent=2))
     return 0
