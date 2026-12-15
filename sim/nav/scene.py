@@ -43,8 +43,10 @@ OBJECTS = {
                    yaw=11.46),   # SDF 0.2 rad
     'cushion': dict(centre=(4.35, -1.5, 0.27), half=(0.13, 0.13, 0.05),
                     yaw=0.0),
-    'dog': dict(centre=(4.72, -1.45, 0.28), half=(0.11, 0.065, 0.06),
-                yaw=17.19),       # SDF 0.3 rad
+    'dog': dict(centre=(4.705, -1.45, 0.28), half=(0.11, 0.065, 0.06),
+                yaw=17.19),       # SDF 0.3 rad; x was 4.72 until the
+                                  # footprint overlap with blanket (above)
+                                  # had to go once both became dynamic
     'blanket': dict(centre=(5.0, -1.5, 0.235), half=(0.17, 0.15, 0.015),
                     yaw=0.0),
     # ---- living room: TV ----

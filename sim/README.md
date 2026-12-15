@@ -61,40 +61,91 @@ enough for the robot to drive through without clipping.
 
 ### Kitchen
 
-| Model | Pose (x y z) | Notes |
-|---|---|---|
-| `dining_table` | -4.6 0 0 | top 0.9 x 1.2 m, surface z = 0.28 |
-| `chair_a` / `chair_b` | -4.6 ±0.9 0 | on the table's long sides, facing in |
-| `table_cup` | -4.62 0.42 0.32 | white cylinder |
-| `table_plate` | -4.62 0.14 0.29 | white disc |
-| `table_apple` | -4.62 -0.14 0.325 | red sphere |
-| `table_fork` | -4.62 -0.42 0.2875 | grey bar |
+| Model | Pose (x y z) | Physics | Notes |
+|---|---|---|---|
+| `dining_table` | -4.6 0 0 | static | top 0.9 x 1.2 m, surface z = 0.28 |
+| `chair_a` / `chair_b` | -4.6 ±0.9 0 | static | on the table's long sides, facing in |
+| `table_cup` | -4.62 0.42 0.32 | **dynamic · 0.15 kg** | white cylinder |
+| `table_plate` | -4.62 0.14 0.29 | **dynamic · 0.25 kg** | white disc |
+| `table_apple` | -4.62 -0.14 0.325 | **dynamic · 0.12 kg** | red sphere |
+| `table_fork` | -4.62 -0.42 0.2875 | **dynamic · 0.04 kg** | grey bar |
 
 ### Living room
 
-| Model | Pose | Notes |
-|---|---|---|
-| `couch` | 4.5 -1.5 0 | seat top z = 0.22, backrest z = 0.34 |
-| `couch_remote` | 4.0 -1.45 | black block |
-| `couch_cushion` | 4.35 -1.5 | yellow block |
-| `couch_dog` | 4.72 -1.45 | brown block |
-| `couch_blanket` | 5.0 -1.5 | teal flat slab |
-| `tv_stand` | 4.5 1.6 0.10 | top z = 0.20 |
-| `tv` | 4.5 1.6 0.32 | dark panel |
+| Model | Pose | Physics | Notes |
+|---|---|---|---|
+| `couch` | 4.5 -1.5 0 | static | seat top z = 0.22, backrest z = 0.34 |
+| `couch_remote` | 4.0 -1.45 | **dynamic · 0.08 kg** | black block |
+| `couch_cushion` | 4.35 -1.5 | **dynamic · 0.35 kg** | yellow block |
+| `couch_dog` | 4.705 -1.45 | **dynamic · 0.30 kg** | brown block (see the dog note below) |
+| `couch_blanket` | 5.0 -1.5 | **dynamic · 0.40 kg** | teal flat slab |
+| `tv_stand` | 4.5 1.6 0.10 | static | top z = 0.20 |
+| `tv` | 4.5 1.6 0.32 | static | dark panel |
 
 The four couch items are the interchangeable set. Swap their poses or colours
 freely; they are all plain boxes.
 
+### Dynamic vs static, and the gripper precondition
+
+Ten of the 25 scene models are **dynamic** (`<static>false</static>` with an
+explicit `<inertial>` and collision friction): the four kitchen table items,
+`console_toolbox`/`console_mug`, and the four couch items — exactly the
+detection targets named in `waypoints.py`'s `expect` lists. The other 15
+(`ground_plane`, the three floor tiles, `walls`, `dining_table`, both chairs,
+`base_station`, `storage_crate`, `base_console`, `base_stool`, `couch`,
+`tv_stand`, `tv`) stay static: a dynamic wall or table is a physics disaster
+and would break navigation, and none of them is something a gripper should
+lift. A static body has infinite mass in Gazebo, so no gripper controller can
+ever pick one up no matter what it commands — this split is the physical
+precondition for the grasp executor card, and nothing more: there is still no
+attach/detach logic here, and `pickup`/`drop` execution remains that card's
+job.
+
+Masses are plausible-for-the-thing values, chosen so the (future) gripper
+meets realistic loads but nothing silly: fork 0.04 kg (a steel fork is 20–50 g),
+apple 0.12 kg, remote 0.08 kg, cup 0.15 kg, mug 0.20 kg, plate 0.25 kg, dog
+0.30 kg, cushion 0.35 kg, blanket 0.40 kg, and the toolbox the heavy one at
+1.2 kg. Each diagonal inertia is the analytic solid box/cylinder/sphere value
+for its collision geometry at that mass, and each collision carries
+`mu = mu2 = 0.8` so a gripper can hold rather than skate. Every dynamic item
+spawns *exactly tangent* to its support surface, so on a fresh spawn it
+settles in place: verified live, all ten read back at their `scene.py` poses
+to 1e-6 m after spawn. (After a drop test they re-seat ~1 mm low from contact
+resolution; that is inside detection tolerance and nobody re-spawns over it.)
+
+Two things to know before touching placements:
+
+* **`couch_dog` moved: x 4.72 → 4.705.** Its yawed (0.3 rad) footprint
+  overlapped `couch_blanket`'s by 1.4 cm — invisible while both were static,
+  a 1.4 cm pop-apart the instant both became dynamic. The 1.5 cm west shift
+  clears it with margin and does not reach the cushion; `scene.py` tracks it
+  (`test_state.py` cross-checks SDF ↔ `scene.py`). **If you rearrange couch
+  items, check footprints pairwise first** — `scene.corners()` plus a
+  separation check is all it takes, and interpenetrating free bodies *will*
+  jump on spawn.
+* **`set_pose` cannot prove "dynamic".** Gazebo's pose service teleports even
+  static bodies (`dining_table` accepted a +0.10 m lift). The proof that a
+  body is dynamic is gravity acting unaided after the teleport: stream
+  `/world/robot_world/dynamic_pose/info` (which by construction only ever
+  lists dynamic bodies — the statics above never appear in it) while you
+  lift, and the z trace shows free fall back to the surface. Measured on all
+  four kitchen items, e.g. the cup from a 0.30 m lift:
+  `0.6199, 0.6169, 0.6108, 0.6016, 0.5891, …` settling back at rest height.
+
+Object tops stay within the 0.45 m envelope as before — the tallest dynamic
+items are `console_toolbox` (top 0.40 m) and `console_mug` (0.39 m); nothing
+was raised, only un-staticed.
+
 ### Home / base
 
-| Model | Pose | Notes |
-|---|---|---|
-| `base_station` | -1.3 1.3 0.12 | green charging dock |
-| `storage_crate` | -1.3 -1.3 0.14 | tan crate |
-| `base_console` | 0.6 1.78 0.15 | low shelf, top z = 0.30 |
-| `console_toolbox` | 0.38 1.78 0.35 | red block on the console |
-| `console_mug` | 0.85 1.78 0.345 | yellow cylinder on the console |
-| `base_stool` | -0.5 1.1 0.20 | blue cylinder |
+| Model | Pose | Physics | Notes |
+|---|---|---|---|
+| `base_station` | -1.3 1.3 0.12 | static | green charging dock |
+| `storage_crate` | -1.3 -1.3 0.14 | static | tan crate |
+| `base_console` | 0.6 1.78 0.15 | static | low shelf, top z = 0.30 |
+| `console_toolbox` | 0.38 1.78 0.35 | **dynamic · 1.2 kg** | red block on the console |
+| `console_mug` | 0.85 1.78 0.345 | **dynamic · 0.20 kg** | yellow cylinder on the console |
+| `base_stool` | -0.5 1.1 0.20 | static | blue cylinder |
 
 ## Running it
 
@@ -968,9 +1019,12 @@ with `geometry.py`. The maths is the same; only `CAM_HEIGHT` and
 
 Practical differences from the sim:
 
-* **Static vs dynamic.** Scene models are `static`, so bumping a chair stops
-  the robot. Real objects get pushed and knocked over. Check the frame is still
-  right after a bump; that is exactly what the `s` command is for.
+* **Static vs dynamic.** Most scene models are `static` (walls, floors,
+  furniture, chairs), so bumping a chair stops the robot; the ten loose items
+  are dynamic and *can* be pushed, knocked and picked up — see [Dynamic vs
+  static](#dynamic-vs-static-and-the-gripper-precondition). Real objects get
+  pushed and knocked over. Check the frame is still right after a bump; that
+  is exactly what the `s` command is for.
 * **Lens and lighting.** Sim objects are flat-shaded saturated primaries. Real
   ones are not. Palette colour matching will not survive them, which is the
   point to swap in a learned detector (see [what it cannot
@@ -992,7 +1046,13 @@ Practical differences from the sim:
   low camera angle produced heavy moiré across the whole floor.
 * **Floor tiles** sit at z = 0.0015 with 0.002 thickness. Thicker tiles z-fight
   with `ground_plane` and shimmer.
-* The scene is `static`: nothing falls over or gets pushed. Drive into a chair
-  and the robot stops; it will not move the chair.
+* The scene is **mostly** `static`, with ten deliberate exceptions:
+  the loose tabletop/console/couch items are dynamic so a gripper can move
+  them (see [Dynamic vs static](#dynamic-vs-static-and-the-gripper-precondition)).
+  Furniture, walls, floors and chairs are still static — drive into a chair
+  and the robot stops; it will not move the chair. But knock the apple and it
+  *will* roll, and a scan afterwards should be re-checked (`s`) before being
+  believed, because `detect.py` verifies against the nominal poses in
+  `waypoints.py`/`scene.py`.
 * Chairs live on the table's long sides. Placed on the ends they blocked the
   robot's approach to the table and filled the camera frame with backrest.

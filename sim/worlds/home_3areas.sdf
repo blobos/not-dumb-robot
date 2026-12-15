@@ -6,6 +6,18 @@
   ~0.53 m above the floor (and only looks downwards when that high). Every wall,
   piece of furniture and object in this world therefore tops out at <= 0.45 m so
   it stays inside the camera's viewing envelope. Do not raise anything above 0.45.
+
+  STATIC vs DYNAMIC: walls, floors, furniture, chairs, tv/stand and the stool
+  stay <static>true</static> (a dynamic wall or table breaks navigation). The
+  ten loose, gripper-sized items are <static>false</static> WITH an explicit
+  <inertial> and friction, so the (future) gripper executor can actually move
+  them: table_cup 0.15 kg, table_plate 0.25, table_apple 0.12, table_fork 0.04,
+  console_toolbox 1.2, console_mug 0.20, couch_remote 0.08, couch_cushion 0.35,
+  couch_dog 0.30, couch_blanket 0.40. Diagonal inertias are the analytic solid
+  box/cylinder/sphere values for each collision geometry. Every dynamic item
+  spawns exactly tangent to its support surface, so it settles in place
+  (sub-mm) instead of falling; couch_dog sits 1.5 cm west of its old pose so
+  its rotated footprint no longer interpenetrates couch_blanket.
 -->
 <sdf version="1.6">
   <world name="robot_world">
@@ -350,11 +362,14 @@
     </model>
 
     <!-- ---- interchangeable table items, table top z=0.28 ---- -->
+    <!-- Dynamic (graspable): see the mass/friction note at the head of the
+         world and sim/README.md "Dynamic ..." -->
     <model name="table_cup">
-      <static>true</static>
+      <static>false</static>
       <pose>-4.62 0.42 0.32 0 0 0</pose>
       <link name="link">
-        <collision name="c"><geometry><cylinder><radius>0.035</radius><length>0.08</length></cylinder></geometry></collision>
+        <inertial><mass>0.15</mass><inertia><ixx>0.0001259</ixx><ixy>0</ixy><ixz>0</ixz><iyy>0.0001259</iyy><iyz>0</iyz><izz>9.188e-05</izz></inertia></inertial>
+        <collision name="c"><geometry><cylinder><radius>0.035</radius><length>0.08</length></cylinder></geometry><surface><friction><ode><mu>0.8</mu><mu2>0.8</mu2></ode></friction></surface></collision>
         <visual name="v">
           <geometry><cylinder><radius>0.035</radius><length>0.08</length></cylinder></geometry>
           <material><ambient>0.95 0.95 0.95 1</ambient><diffuse>0.95 0.95 0.95 1</diffuse><specular>0.6 0.6 0.6 1</specular></material>
@@ -363,10 +378,11 @@
     </model>
 
     <model name="table_plate">
-      <static>true</static>
+      <static>false</static>
       <pose>-4.62 0.14 0.29 0 0 0</pose>
       <link name="link">
-        <collision name="c"><geometry><cylinder><radius>0.10</radius><length>0.02</length></cylinder></geometry></collision>
+        <inertial><mass>0.25</mass><inertia><ixx>0.0006333</ixx><ixy>0</ixy><ixz>0</ixz><iyy>0.0006333</iyy><iyz>0</iyz><izz>0.00125</izz></inertia></inertial>
+        <collision name="c"><geometry><cylinder><radius>0.10</radius><length>0.02</length></cylinder></geometry><surface><friction><ode><mu>0.8</mu><mu2>0.8</mu2></ode></friction></surface></collision>
         <visual name="v">
           <geometry><cylinder><radius>0.10</radius><length>0.02</length></cylinder></geometry>
           <material><ambient>0.98 0.98 0.98 1</ambient><diffuse>0.98 0.98 0.98 1</diffuse><specular>0.6 0.6 0.6 1</specular></material>
@@ -375,10 +391,11 @@
     </model>
 
     <model name="table_apple">
-      <static>true</static>
+      <static>false</static>
       <pose>-4.62 -0.14 0.325 0 0 0</pose>
       <link name="link">
-        <collision name="c"><geometry><sphere><radius>0.045</radius></sphere></geometry></collision>
+        <inertial><mass>0.12</mass><inertia><ixx>9.72e-05</ixx><ixy>0</ixy><ixz>0</ixz><iyy>9.72e-05</iyy><iyz>0</iyz><izz>9.72e-05</izz></inertia></inertial>
+        <collision name="c"><geometry><sphere><radius>0.045</radius></sphere></geometry><surface><friction><ode><mu>0.8</mu><mu2>0.8</mu2></ode></friction></surface></collision>
         <visual name="v">
           <geometry><sphere><radius>0.045</radius></sphere></geometry>
           <material><ambient>0.85 0.10 0.10 1</ambient><diffuse>0.85 0.10 0.10 1</diffuse><specular>0.3 0.3 0.3 0</specular></material>
@@ -387,10 +404,11 @@
     </model>
 
     <model name="table_fork">
-      <static>true</static>
+      <static>false</static>
       <pose>-4.62 -0.42 0.2875 0 0 0</pose>
       <link name="link">
-        <collision name="c"><geometry><box><size>0.025 0.15 0.015</size></box></geometry></collision>
+        <inertial><mass>0.04</mass><inertia><ixx>7.575e-05</ixx><ixy>0</ixy><ixz>0</ixz><iyy>2.833e-06</iyy><iyz>0</iyz><izz>7.708e-05</izz></inertia></inertial>
+        <collision name="c"><geometry><box><size>0.025 0.15 0.015</size></box></geometry><surface><friction><ode><mu>0.8</mu><mu2>0.8</mu2></ode></friction></surface></collision>
         <visual name="v">
           <geometry><box><size>0.025 0.15 0.015</size></box></geometry>
           <material><ambient>0.70 0.70 0.75 1</ambient><diffuse>0.70 0.70 0.75 1</diffuse><specular>0.8 0.8 0.8 1</specular></material>
@@ -437,10 +455,11 @@
     </model>
 
     <model name="console_toolbox">
-      <static>true</static>
+      <static>false</static>
       <pose>0.38 1.78 0.35 0 0 0</pose>
       <link name="link">
-        <collision name="c"><geometry><box><size>0.20 0.14 0.10</size></box></geometry></collision>
+        <inertial><mass>1.2</mass><inertia><ixx>0.00296</ixx><ixy>0</ixy><ixz>0</ixz><iyy>0.005</iyy><iyz>0</iyz><izz>0.00596</izz></inertia></inertial>
+        <collision name="c"><geometry><box><size>0.20 0.14 0.10</size></box></geometry><surface><friction><ode><mu>0.8</mu><mu2>0.8</mu2></ode></friction></surface></collision>
         <visual name="v">
           <geometry><box><size>0.20 0.14 0.10</size></box></geometry>
           <material><ambient>0.85 0.25 0.15 1</ambient><diffuse>0.85 0.25 0.15 1</diffuse><specular>0.2 0.2 0.2 0</specular></material>
@@ -449,10 +468,11 @@
     </model>
 
     <model name="console_mug">
-      <static>true</static>
+      <static>false</static>
       <pose>0.85 1.78 0.345 0 0 0</pose>
       <link name="link">
-        <collision name="c"><geometry><cylinder><radius>0.045</radius><length>0.09</length></cylinder></geometry></collision>
+        <inertial><mass>0.2</mass><inertia><ixx>0.0002362</ixx><ixy>0</ixy><ixz>0</ixz><iyy>0.0002362</iyy><iyz>0</iyz><izz>0.0002025</izz></inertia></inertial>
+        <collision name="c"><geometry><cylinder><radius>0.045</radius><length>0.09</length></cylinder></geometry><surface><friction><ode><mu>0.8</mu><mu2>0.8</mu2></ode></friction></surface></collision>
         <visual name="v">
           <geometry><cylinder><radius>0.045</radius><length>0.09</length></cylinder></geometry>
           <material><ambient>0.90 0.85 0.20 1</ambient><diffuse>0.90 0.85 0.20 1</diffuse><specular>0.2 0.2 0.2 0</specular></material>
@@ -501,10 +521,11 @@
 
     <!-- ---- interchangeable couch items, seat top z=0.22 ---- -->
     <model name="couch_remote">
-      <static>true</static>
+      <static>false</static>
       <pose>4.0 -1.45 0.2325 0 0 0.2</pose>
       <link name="link">
-        <collision name="c"><geometry><box><size>0.05 0.16 0.025</size></box></geometry></collision>
+        <inertial><mass>0.08</mass><inertia><ixx>0.0001748</ixx><ixy>0</ixy><ixz>0</ixz><iyy>2.083e-05</iyy><iyz>0</iyz><izz>0.0001873</izz></inertia></inertial>
+        <collision name="c"><geometry><box><size>0.05 0.16 0.025</size></box></geometry><surface><friction><ode><mu>0.8</mu><mu2>0.8</mu2></ode></friction></surface></collision>
         <visual name="v">
           <geometry><box><size>0.05 0.16 0.025</size></box></geometry>
           <material><ambient>0.05 0.05 0.05 1</ambient><diffuse>0.05 0.05 0.05 1</diffuse><specular>0.3 0.3 0.3 0</specular></material>
@@ -513,10 +534,11 @@
     </model>
 
     <model name="couch_cushion">
-      <static>true</static>
+      <static>false</static>
       <pose>4.35 -1.5 0.27 0 0 0</pose>
       <link name="link">
-        <collision name="c"><geometry><box><size>0.26 0.26 0.10</size></box></geometry></collision>
+        <inertial><mass>0.35</mass><inertia><ixx>0.002263</ixx><ixy>0</ixy><ixz>0</ixz><iyy>0.002263</iyy><iyz>0</iyz><izz>0.003943</izz></inertia></inertial>
+        <collision name="c"><geometry><box><size>0.26 0.26 0.10</size></box></geometry><surface><friction><ode><mu>0.8</mu><mu2>0.8</mu2></ode></friction></surface></collision>
         <visual name="v">
           <geometry><box><size>0.26 0.26 0.10</size></box></geometry>
           <material><ambient>0.95 0.75 0.15 1</ambient><diffuse>0.95 0.75 0.15 1</diffuse><specular>0.1 0.1 0.1 0</specular></material>
@@ -525,10 +547,14 @@
     </model>
 
     <model name="couch_dog">
-      <static>true</static>
-      <pose>4.72 -1.45 0.28 0 0 0.3</pose>
+      <static>false</static>
+      <!-- was x=4.72: the rotated footprint overlapped couch_blanket by
+           1.4 cm, harmless while both were static, a pop-apart once dynamic.
+           4.705 clears it; scene.py / waypoints.py track the move. -->
+      <pose>4.705 -1.45 0.28 0 0 0.3</pose>
       <link name="link">
-        <collision name="c"><geometry><box><size>0.22 0.13 0.12</size></box></geometry></collision>
+        <inertial><mass>0.3</mass><inertia><ixx>0.0007825</ixx><ixy>0</ixy><ixz>0</ixz><iyy>0.00157</iyy><iyz>0</iyz><izz>0.001632</izz></inertia></inertial>
+        <collision name="c"><geometry><box><size>0.22 0.13 0.12</size></box></geometry><surface><friction><ode><mu>0.8</mu><mu2>0.8</mu2></ode></friction></surface></collision>
         <visual name="v">
           <geometry><box><size>0.22 0.13 0.12</size></box></geometry>
           <material><ambient>0.55 0.35 0.18 1</ambient><diffuse>0.55 0.35 0.18 1</diffuse><specular>0.1 0.1 0.1 0</specular></material>
@@ -537,10 +563,11 @@
     </model>
 
     <model name="couch_blanket">
-      <static>true</static>
+      <static>false</static>
       <pose>5.0 -1.5 0.235 0 0 0</pose>
       <link name="link">
-        <collision name="c"><geometry><box><size>0.34 0.30 0.03</size></box></geometry></collision>
+        <inertial><mass>0.4</mass><inertia><ixx>0.00303</ixx><ixy>0</ixy><ixz>0</ixz><iyy>0.003883</iyy><iyz>0</iyz><izz>0.006853</izz></inertia></inertial>
+        <collision name="c"><geometry><box><size>0.34 0.30 0.03</size></box></geometry><surface><friction><ode><mu>0.8</mu><mu2>0.8</mu2></ode></friction></surface></collision>
         <visual name="v">
           <geometry><box><size>0.34 0.30 0.03</size></box></geometry>
           <material><ambient>0.15 0.55 0.70 1</ambient><diffuse>0.15 0.55 0.70 1</diffuse><specular>0.1 0.1 0.1 0</specular></material>
