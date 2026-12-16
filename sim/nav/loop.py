@@ -62,8 +62,9 @@ __all__ = ['step', 'reply']
 
 # Intents that carry something to execute. Everything else (report, chat,
 # stop, ask_clarification) ends the turn where it is: no driving, and the
-# prior state - if any - is what reply() describes.
-_EXECUTABLE = frozenset({'inspect', 'navigate'})
+# prior state - if any - is what reply() describes. pickup/drop execute via
+# grasp.py (execute.run parses the verdict; a failed grasp is an error).
+_EXECUTABLE = frozenset({'inspect', 'navigate', 'pickup', 'drop'})
 
 
 def _generate(prompt):
@@ -256,13 +257,47 @@ def reply(result):
 
     if result.get('next') == 'error' or \
             (result.get('executed') and state is None):
+        # A failed grasp/drop is an error too, but it must be reported as
+        # THAT (object + reason), never silently as a fresh-look failure
+        # and never as a success. Checked before the generic branch.
+        if result.get('intent') in ('pickup', 'drop') and result.get('executed'):
+            target = (result.get('args') or {}).get('object') or 'that'
+            verb = 'pick up' if result.get('intent') == 'pickup' else 'drop'
+            reason = result.get('reason') or ''
+            detail = (' (%s)' % reason) if reason else ''
+            return ('I tried to %s the %s but the grasp failed%s.'
+                    % (verb, target, detail))
         return ('I could not get a fresh look from the robot, so I cannot '
                 'tell what is there right now.')
 
     if result.get('unsupported'):
+        # Genuinely no executor in this stack (capability 'none'). pickup/
+        # drop are NOT here any more - they execute, and a failed grasp
+        # comes back as next='error' above, never as this sentence.
         target = (result.get('args') or {}).get('object') or 'that'
-        return ("I cannot pick up the %s yet - there is no executor for "
-                'pickup in this stack.' % target)
+        return ("I cannot pick up the %s - this stack has no executor for "
+                'pickup.' % target)
+
+    # Verified grasp/drop: say what was actually held/released, and how.
+    grasp = (state or {}).get('grasp') if isinstance(state, dict) else None
+    if result.get('intent') in ('pickup', 'drop') and grasp and grasp.get('ok'):
+        held = grasp.get('held') or (result.get('args') or {}).get('object') or 'it'
+        method = grasp.get('method')
+        if result.get('intent') == 'pickup':
+            how = ' (held by friction)' if method == 'friction' else \
+                ' (held by attach lock)' if method == 'attach' else ''
+            return 'I picked up the %s%s.' % (held, how)
+        return 'I dropped the %s.' % held
+    if result.get('intent') in ('pickup', 'drop') and result.get('executed'):
+        # Executed but no verified grasp stamped: a failed grasp. Say so,
+        # with the executor's reason when the step carries one - never a
+        # silent "picked up" (the forbidden outcome of the grasp card).
+        target = (result.get('args') or {}).get('object') or 'that'
+        verb = 'pick up' if result.get('intent') == 'pickup' else 'drop'
+        reason = result.get('reason') or ''
+        detail = (' (%s)' % reason) if reason else ''
+        return 'I tried to %s the %s but the grasp failed%s.' % (
+            verb, target, detail)
 
     summary = _summary_of(state)
     missing = list((state or {}).get('missing') or [])

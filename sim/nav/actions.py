@@ -27,9 +27,13 @@ length limit so a future edit cannot quietly starve the state.
 
 **Why not just list the proposal's actions and stop there.** A label is only
 usable if something can execute it. ``capability`` records which actions the
-current sim stack can actually perform; ``pickup`` and ``drop`` are in the
-vocabulary because the proposal defines them, but they are marked unavailable
-rather than silently attempted against a robot with no grasp pipeline.
+current sim stack can actually perform. ``pickup`` and ``drop`` *are*
+executable now: ``sim/nav/grasp.py`` drives the gripper controller
+(``/gripper_controller/joint_trajectory``, ``r_joint``; ``l_joint`` follows by
+mimic) and the arm controller, mirroring ``room_nav.set_arm()``'s
+wait-until-reached pattern, and verifies the result from the object's live
+pose before reporting anything. ``capability='none'`` is reserved for
+"this stack cannot do it at all" - never for "not implemented yet".
 
 Source for the question schema and option budget:
 https://nandhakishorm.github.io/laya/reference/agent/ (``system_one``)
@@ -57,13 +61,13 @@ ACTIONS = {
         terminal=False,
         what='grasp an object that was detected',
         args=('object',),
-        capability='none',   # no grasp pipeline in the sim (stretch goal)
+        capability='sim',   # grasp.py: gripper trajectory + verified attach
     ),
     'drop': dict(
         terminal=False,
         what='release the held object',
         args=('object',),
-        capability='none',
+        capability='sim',
     ),
     'report': dict(
         terminal=True,
@@ -97,10 +101,13 @@ ACTIONS = {
 ROOM_SLOTS = ('base', 'kitchen', 'living')
 
 # ``capability`` values, and what the executor should do about them.
-#   'sim'  - room_nav.py can carry it out
-#   'none' - in the vocabulary, but nothing here can execute it yet
+#   'sim'  - this stack can carry it out (room_nav.py drives, or grasp.py)
+#   'none' - in the vocabulary, but *no* executor exists in this stack at
+#            all. Reserved for "cannot", never for "not yet": an action with
+#            a working executor is 'sim' even if it can still fail per-run
+#            (a failed grasp is reported as a failure, not as 'none').
 CAPABILITY = {
-    'sim': 'room_nav.py can carry this out',
+    'sim': 'room_nav.py / grasp.py can carry this out',
     'none': 'no executor in this stack; the robot must say so, not try',
 }
 
@@ -208,10 +215,14 @@ def to_command(action, slots=None):
     This is the executor seam. ``room_nav`` already accepts ``1``/``2``/``3``
     for the three stops, so an action the sim can perform becomes one of those
     strings and nothing else in the codebase has to learn the vocabulary.
-    ``None`` means "no keypress does this": either the action needs a robot
-    this stack does not have (``pickup``) or it is a conversational action for
-    the LLM lane (``report``, ``chat``, ``ask_clarification``, ``stop``),
-    which the caller dispatches itself.
+    ``pickup``/``drop`` become ``g:<object>``/``d:<object>`` tokens, which
+    ``room_nav.dispatch`` hands to ``grasp.py`` (the grasp executor lives
+    there so it can sequence open -> approach -> close -> attach -> verify;
+    the token is just the hand-drivable spelling of the same call).
+    ``None`` means "no keypress does this": a conversational action for the
+    LLM lane (``report``, ``chat``, ``ask_clarification``, ``stop``), which
+    the caller dispatches itself, or a slot-less drive/grasp with nowhere to
+    go and nothing to grasp - the executor cannot act on those.
     """
     slots = slots or {}
     room = slots.get('room')
@@ -221,7 +232,17 @@ def to_command(action, slots=None):
         # navigate has no distinct key; both mean "go to <room>". Without a
         # room there is nowhere to go, and the executor cannot act.
         return key
+    if action in ('pickup', 'drop'):
+        obj = slots.get('object')
+        if not obj:
+            return None
+        return '%s:%s' % ('g' if action == 'pickup' else 'd', obj)
     return None
+
+
+def request_token(action, slots=None):
+    """Alias for :func:`to_command` - the token the executor sends."""
+    return to_command(action, slots)
 
 
 def describe():

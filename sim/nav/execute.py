@@ -13,12 +13,21 @@ Boundary contract (what ``loop.step`` depends on, and what tests fake):
     run(resolved: dict) -> dict | None
 
 ``resolved`` is ``resolve.resolve()``'s dict. Only an intent carrying a
-``command`` token (inspect/navigate to a room, per ``actions.to_command``)
-is executed; anything else - no token, or ``unsupported`` pickup/drop -
-returns ``None`` having moved nothing, which the caller reports honestly
-rather than papering over. ``None`` likewise means "no fresh state": the
-sim is not running, the scan timed out, or room_nav wrote nothing. A
-caller that gets ``None`` must not reuse a stale state as if it were new.
+``command`` token (inspect/navigate to a room, pickup/drop to an object, per
+``actions.to_command``) is executed; anything else - no token, or a genuinely
+``unsupported`` intent (capability ``'none'``) - returns ``None`` having
+moved nothing, which the caller reports honestly rather than papering over.
+``None`` likewise means "no fresh state": the sim is not running, the scan
+timed out, or room_nav wrote nothing. A caller that gets ``None`` must not
+reuse a stale state as if it were new.
+
+Pickup/drop (``g:<object>`` / ``d:<object>`` tokens) run the same one-shot
+``room_nav.py`` leg, whose dispatch delegates to ``grasp.py``. The grasp
+result is parsed from room_nav's stdout (``grasp pickup: {...}`` line). A
+*verified* grasp returns a fresh state stamped ``grasp: {ok, method, held,
+...}``; a *failed* grasp returns ``None`` with ``run.last_error`` naming the
+failure and ``run.last_grasp`` carrying the parsed dict - the loop reports
+it as a failure, never as "I picked up the apple".
 
 Why a fresh container-side ``room_nav.py`` process per action: room_nav's
 stdin menu and ``/room_nav/request`` topic both queue commands, but a
@@ -402,15 +411,49 @@ def _assemble(loaded, expected_count):
     return result
 
 
+def _parse_grasp(stdout):
+    """Grasp verdict dict from room_nav stdout, or None.
+
+    room_nav prints ``grasp pickup: {'ok': True, ...}`` (a Python dict repr
+    from ``grasp.py``). Parsed with ``ast.literal_eval`` - never ``eval``.
+    The last such line wins. A malformed line yields ``None`` here, and
+    ``run()`` then falls through to its normal scan handling, which fails
+    honestly (no state) rather than inventing a verdict.
+    """
+    import ast
+    found = None
+    for line in (stdout or '').splitlines():
+        line = line.strip()
+        if line.startswith('grasp pickup:') or line.startswith('grasp drop:'):
+            payload = line.split(':', 1)[1].strip()
+            try:
+                val = ast.literal_eval(payload)
+            except Exception:
+                continue
+            if isinstance(val, dict) and 'ok' in val:
+                found = val
+    return found
+
+
 def run(resolved, container=None, timeout=DEFAULT_TIMEOUT):
     """Execute one resolved action; return the fresh state dict or None.
 
-    ``resolved`` is ``resolve.resolve()``'s output. Only inspect/navigate
-    with a room token actually drive the robot; a ``None`` command or an
-    ``unsupported`` intent (pickup/drop - no executor in this stack)
-    returns ``None`` without moving anything. A timed-out or failed scan
-    also returns ``None``. The caller decides what None means (``loop``
-    reports it as an error and keeps no pretend-fresh state).
+    ``resolved`` is ``resolve.resolve()``'s output. Inspect/navigate drive
+    to a room and scan it; pickup/drop (``g:<object>``/``d:<object>``) run
+    the grasp executor via ``room_nav.dispatch`` -> ``grasp.py``. A ``None``
+    command or a genuinely ``unsupported`` intent returns ``None`` without
+    moving anything; a timed-out or failed scan also returns ``None``.
+    The caller decides what None means (``loop`` reports it as an error and
+    keeps no pretend-fresh state).
+
+    Grasp tokens: the returned state (when a scan follows in the same
+    room_nav run - it does not for ``g:``/``d:``) is stamped, and
+    ``run.last_grasp`` always carries the parsed grasp dict
+    (``{ok, method, held, reason, gripper, object_pose}``). A failed grasp
+    (``ok=False``) returns ``None`` with ``run.last_error`` naming the
+    failure - never a state, never a success claim. A verified grasp
+    returns the prior-shape state dict with ``grasp`` stamped (the loop
+    reads ``held``/``method`` from there; see ``loop.reply``).
 
     State files: room_nav writes one ``state_<waypoint-key>.json`` per
     view; the living room scans twice (couch then TV). The returned bare
@@ -433,6 +476,7 @@ def run(resolved, container=None, timeout=DEFAULT_TIMEOUT):
     message naming the likely cause.
     """
     run.last_error = None
+    run.last_grasp = None
     if not resolved or resolved.get('unsupported'):
         run.last_error = 'unsupported or empty resolved action; nothing executed'
         return None
@@ -455,7 +499,10 @@ def run(resolved, container=None, timeout=DEFAULT_TIMEOUT):
     except ExecutorTimeoutError as exc:
         run.last_error = str(exc)
         return None
-    scan = _bounded('python3 room_nav.py %s' % token, timeout)
+    # Quote the token: grasp tokens contain ':' but no shell specials;
+    # quoting keeps a hand-built token with spaces from splitting.
+    import shlex
+    scan = _bounded('python3 room_nav.py %s' % shlex.quote(token), timeout)
     try:
         proc = docker_exec(
             container,
@@ -471,6 +518,24 @@ def run(resolved, container=None, timeout=DEFAULT_TIMEOUT):
     if proc is None:
         run.last_error = 'docker unavailable; scan never started'
         return None
+    # Grasp tokens carry their verdict on stdout (room_nav prints
+    # "grasp pickup: {...}"). Parse it before any exit-code handling: a
+    # failed grasp must surface as a failure even if the process exits 0,
+    # and a verified grasp must not be lost to scan-state bookkeeping.
+    grasp = _parse_grasp(proc.stdout)
+    if grasp is not None:
+        run.last_grasp = grasp
+        if not grasp.get('ok'):
+            run.last_error = ('grasp failed: %s'
+                              % (grasp.get('reason') or 'no reason given'))
+            return None
+        base = _load_states(container, expected or _announced_names(proc.stdout))
+        state = _assemble(base, len(expected or _announced_names(proc.stdout))) \
+            if base else dict(grasp=dict(grasp))
+        if isinstance(state, dict):
+            state = dict(state)
+            state['grasp'] = dict(grasp)
+        return state
     if proc.returncode != 0:
         detail = ((proc.stderr or '') + (proc.stdout or '')).strip()
         if proc.returncode == 124:

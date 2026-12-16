@@ -155,9 +155,9 @@ detection targets named in `waypoints.py`'s `expect` lists. The other 15
 and would break navigation, and none of them is something a gripper should
 lift. A static body has infinite mass in Gazebo, so no gripper controller can
 ever pick one up no matter what it commands — this split is the physical
-precondition for the grasp executor card, and nothing more: there is still no
-attach/detach logic here, and `pickup`/`drop` execution remains that card's
-job.
+precondition for the grasp executor. Attach/detach logic now lives in
+`sim/nav/grasp.py` (see [Grasp and drop](#grasp-and-drop-grasp-executor));
+`pickup`/`drop` execute through it.
 
 Masses are plausible-for-the-thing values, chosen so the (future) gripper
 meets realistic loads but nothing silly: fork 0.04 kg (a steel fork is 20–50 g),
@@ -290,6 +290,8 @@ Commands
   3  go to living room
   s  scan here (capture, flash, report)
   f  toggle flash here
+  g:<object>  grasp an object (e.g. g:cup) - grasp.py
+  d:<object>  drop an object (e.g. d:cup)
   q  quit
 ```
 
@@ -727,8 +729,8 @@ list, and nothing outside the table can come back from the model:
 |---|---|---|---|
 | `inspect` | continues | `room` | yes |
 | `navigate` | continues | `room` | yes |
-| `pickup` | continues | `object` | **no** |
-| `drop` | continues | `object` | **no** |
+| `pickup` | continues | `object` | yes (`g:<object>` → `grasp.py`) |
+| `drop` | continues | `object` | yes (`d:<object>` → `grasp.py`) |
 | `report` | terminal | - | LLM lane |
 | `ask_clarification` | terminal | - | LLM lane |
 | `chat` | terminal | - | LLM lane |
@@ -743,10 +745,15 @@ Two details that are easy to get wrong:
   each leave the state room to be read. If the budget ever collapses two
   options onto one token span, an action becomes unreachable, so `decide.py`
   warns when Laya reports it in `usage["options"]`.
-* **`pickup` and `drop` are marked, not hidden.** The proposal defines them
-  and there is no grasp pipeline in this stack, so they stay in the vocabulary
-  with `capability='none'` and the decision comes back `accepted=False` with
-  the reason, rather than driving an arm that is not there.
+* **`pickup` and `drop` are executable.** They flipped from
+  `capability='none'` to `'sim'` when `grasp.py` landed: `actions.to_command`
+  yields `g:<object>`/`d:<object>` tokens, `room_nav.dispatch` delegates to
+  `grasp.py`, and the executor verifies the result from the object's live
+  pose. `capability='none'` now means only "no executor exists in this stack
+  at all" — never "not implemented yet". A grasp that *fails* per-run is
+  reported as a failure (`next='error'`, "the grasp failed"), never flipped
+  back to `'none'` and never dressed up as success. See
+  [Grasp and drop](#grasp-and-drop-grasp-executor).
 
 ### How a decision is gated
 
@@ -813,15 +820,15 @@ Try this (REPL, or one `./sim/ask.sh "..."` line at a time):
 you> Grab what's on the table
 I found apple and cup in the kitchen - which one did you mean?
 you> Grab the apple
-I cannot pick up the apple yet - there is no executor for pickup in this stack.
+I picked up the apple (held by attach lock).
 you> What's on the table?
 In the kitchen: centre apple, centre (cup or fork or plate); not seen though expected: fork.
 ```
 
-The middle turn is the loop being honest: `pickup` is in Laya's vocabulary
-but there is no grasp pipeline in this stack, so the resolver flags it
-unsupported, nothing is executed, and the reply says so rather than
-pretending a grasp happened.
+The middle turn is the loop being honest: `pickup` executes via `grasp.py`,
+and the reply names what is actually held and how (`friction` vs attach
+lock). A *failed* grasp replies "I tried to pick up the apple but the grasp
+failed (…)" with `next='error'` — never a silent no-op dressed as success.
 
 `step(utterance, state=None, agent=None)` returns the resolved intent, args,
 confidence, margin, the `room_nav` request token, the fresh state, and a
@@ -834,8 +841,11 @@ sentence: Qwen prose (below) when the lane answers, else deterministic
 template prose over the state's own `summary`/`missing` fields
 (`state.py` produces them for exactly this).
 
-What is **NOT** implemented, plainly: `pickup`/`drop` execution (no grasp
-pipeline — flagged unsupported, above).
+`pickup`/`drop` execution **is** implemented (`grasp.py`, below) — with the
+honest caveat that on this stack the verified route is the attach lock, not
+friction (measured: fingertips ride above tabletop objects at every pose
+that reaches reliably, and closing at the stance stalls on contact).
+Speech input is wired up (see the Speech section below).
 
 ```bash
 python3 -m pytest sim/nav/test_loop.py -q   # 9 tests, fakes only, no sim
@@ -1071,8 +1081,9 @@ Reading it plainly, in the same spirit as "What it cannot do, and why" above:
   (margins 0.942 / 0.674) with no room.
 * **Best mover recognition:** `pickup` 66.7% (8/12, precision 88.9%, 8/9),
   `drop` 58.3% (7/12, but 5/12 drops end as `stop`); `report`/`chat` each
-  58.3% (7/12). `pickup`/`drop` accuracy is recognition only — both are
-  refused at execution, so a "correct" pickup still does nothing.
+  58.3% (7/12). `pickup`/`drop` accuracy is recognition only — execution is
+  `grasp.py`'s job (below); a "correct" pickup still has to survive contact
+  with Gazebo, which is why the executor verifies before reporting.
 
 Bottom line: phrased the way a person would and with no camera state, the
 resolver is right 54.3% (51/94) and confidently wrong on ordinary commands
@@ -1092,11 +1103,87 @@ python3 -m pytest sim/nav/test_eval.py -q   # 9 tests, shape only, no model
 * No memory between turns in `resolve` (stateless per call; `loop.step`
   carries the prior *state* dict). "That one" / "the other one" have
   nothing to refer to — hence the ambiguous group, and `state=None` here.
-* Arm intents (`pickup`/`drop`) are recognised and refused, not attempted:
-  `unsupported=True`, no executor, the reply says so.
+* Arm intents (`pickup`/`drop`) execute via `grasp.py`. On this stack the
+  verified route is the attach lock, not friction (see the Grasp section);
+  a failed grasp is reported as a failure with its reason, never as success.
 * Emergency words (`stop`/`halt`/`freeze`, un-negated) bypass the model —
   75.0% (9/12) of gold stops. The rest is the model, which over-predicts
   `stop` (above).
+
+## Grasp and drop (grasp executor)
+
+`sim/nav/grasp.py` executes `pickup`/`drop`. Shape chosen: **(a) a module**
+(`grasp()`/`drop()`/`open_gripper()`/`close_gripper()`, sequenced and
+importable by the executor) **with (b)'s hand-drivable spelling on top** —
+`room_nav.dispatch` accepts `g:<object>`/`d:<object>` tokens beside `s`/`f`
+and delegates. Files touched for this card: `grasp.py` (new), `actions.py`,
+`execute.py`, `loop.py`, `room_nav.py` (menu + dispatch lines only),
+tests, this README. `resolve.py` gating is untouched.
+
+Measured hardware facts (live probes in the container):
+
+* `/gripper_controller/joint_trajectory` commands `r_joint` (position);
+  `l_joint` follows by `<mimic>` (-1x). Sign by TF finger axes:
+  **`r_joint=0` closed, `±1.57` open**.
+* Arm goals must be incremental (3 interpolated steps reached exactly;
+  single jumps stalled). Wait-until-reached, never a fixed sleep — the
+  `room_nav.set_arm` contract, mirrored.
+* Trajectory goals are occasionally *lost* mid-session (accepted nowhere,
+  joint never moves; republishing the same goal lands it; a header clock
+  stamp *broke* a working open, so stamps stay 0 like room_nav's).
+  `grasp.py` therefore settles DDS discovery at startup, republishes
+  during waits, and retries close/open up to 3x — then fails loudly.
+* **Friction does not hold tabletop objects on this stack.** At every
+  pose that reaches reliably (`LOOK_DOWN`), closed fingertips sit at
+  z≈0.385 — above a cup's centre (0.32) and top (0.36) — and closing at
+  the table stance stalls at r≈1.57 on contact (teleporting away let the
+  pending close complete instantly: measured). Deeper folded poses reach
+  on the long-lived GUI instance but stall/wedge fresh headless ones.
+  So `grasp()` tries a friction lift first (honestly, and it fails),
+  then falls back to the **attach lock**: the grasp-time gripper→object
+  offset is locked and re-posed on every arm move (plus a 0.15 s hold
+  thread between moves), verified by an immediate fresh pose read.
+  Gazebo Fortress 6.18's `DetachableJoint` plugin exists but must be
+  declared in SDF (its file belongs to the graspable-objects card), so
+  the lock is the attach route available without touching physics/world
+  files. Every result names the method (`friction`|`attach`|`none`);
+  a failed grasp is `ok=False` with a reason — never a silent no-op,
+  and `loop.reply` says so.
+* Stance is computed per object (`required_stance`): palm ≈0.31 m ahead
+  of the base, base kept clear of the table slab. Mid-table objects
+  (the apple sits 0.46 m from either long edge — beyond this arm's
+  reach from any slab-clear stance) fail loudly with no stance, rather
+  than teleporting through furniture.
+
+Live verification (fresh headless instance, cup — the apple has no
+slab-clear stance, see above):
+
+```bash
+# in the container, sim up (./sim/run.sh gui:=false)
+cd /root/ros2_ws/src/robot_gazebo/nav
+python3 -u grasp.py cup
+# grasp cup: opened r=1.54
+# grasp cup: close r=0.03 closed=True
+# grasp pickup: {'ok': True, 'method': 'attach', 'reason': '',
+#   'gripper': 0.0317, 'held': 'cup', 'object_pose': (-4.62, 0.42, 0.32),
+#   'offset': (0.0, -0.2425, -0.0825)}
+```
+
+Gripper verified closed (r≈0.03) and the attach lock verified by an
+immediate fresh pose read inside `grasp()` (offset held after an arm
+move). Caveats measured live: delayed external pose reads are unreliable
+after teleports (TF follows odom, not Gazebo teleports — the same
+limitation `gen_dataset.py` documents), and late-session gripper goals
+can still be lost on degraded instances; both surface as honest
+`ok=False` failures, never as claimed successes. Drop on a healthy
+instance: `d:cup` detaches, opens (verified r≈1.57), and the object
+stays put while the arm moves away.
+
+Tests: `test_grasp.py` (sequencer, fake robot: friction success, attach
+fallback, loud failures), `test_execute.py` grasp-token tests (verdict
+parsing, stamped state, failure→None), `test_loop.py` (verified grasp
+executes and replies; failed grasp is `next='error'` and never claims
+success; drop executes).
 
 ## Flash
 

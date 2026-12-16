@@ -133,22 +133,68 @@ def test_grab_whats_on_the_table_inspects_then_asks_which_object():
     assert 'kitchen' in sentence
 
 
-def test_grab_the_apple_resolves_pickup_and_executor_says_unsupported():
+def test_grab_the_apple_executes_and_reports_verified_grasp():
+    # pickup is executable now (capability flipped with grasp.py): the
+    # executor runs, a verified grasp comes back stamped, and reply()
+    # names what is actually held - and how.
     agent = FakeAgent([confident('pickup', obj='apple')])
-    execute = FakeExecute(TABLE_STATE)
+    grasped = dict(TABLE_STATE,
+                   grasp=dict(ok=True, method='friction', held='apple',
+                              reason='', gripper=0.01))
+    execute = FakeExecute(grasped)
 
     result = loop.step('Grab the apple', state=TABLE_STATE, agent=agent,
                        executor=execute)
 
     assert result['intent'] == 'pickup'
     assert result['args']['object'] == 'apple'
-    assert result['unsupported'] is True
-    assert 'no executor' in (result.get('reason') or '')
-    # Nothing could actually be executed, so the prior state stands.
-    assert result['state'] == TABLE_STATE
+    assert result['unsupported'] is False
+    assert result['command'] == 'g:apple'
+    assert execute.calls and execute.calls[0]['intent'] == 'pickup'
+    assert result['state']['grasp']['held'] == 'apple'
+    assert result['next'] == 'done'
+    sentence = loop.reply(result)
+    assert 'picked up the apple' in sentence
+    assert 'friction' in sentence
+
+
+def test_failed_grasp_is_reported_as_failure_never_success():
+    # The forbidden outcome: a silent no-op dressed as "I picked up the
+    # apple". A failed grasp (executor None) must be next='error' and the
+    # reply must say the grasp failed - with the reason when carried.
+    agent = FakeAgent([confident('pickup', obj='apple')])
+    execute = FakeExecute(None)
+
+    result = loop.step('Grab the apple', state=TABLE_STATE, agent=agent,
+                       executor=execute)
+
+    assert result['intent'] == 'pickup'
+    assert result['unsupported'] is False
+    assert execute.calls  # the executor really ran (not a refusal)
+    assert result['state'] is None
+    assert result['next'] == 'error'
     sentence = loop.reply(result)
     assert 'apple' in sentence
-    assert 'cannot' in sentence or 'no executor' in sentence
+    assert 'failed' in sentence
+    assert 'picked up' not in sentence.lower().replace('tried to pick up', '')
+
+
+def test_drop_executes_and_reports_release():
+    agent = FakeAgent([confident('drop', obj='cup')])
+    dropped = dict(TABLE_STATE,
+                   grasp=dict(ok=True, method='none', held='cup',
+                              reason='', gripper=1.57))
+    execute = FakeExecute(dropped)
+
+    result = loop.step('Drop the cup', state=TABLE_STATE, agent=agent,
+                       executor=execute)
+
+    assert result['intent'] == 'drop'
+    assert result['unsupported'] is False
+    assert result['command'] == 'd:cup'
+    assert execute.calls
+    assert result['next'] == 'done'
+    assert 'dropped the cup' in loop.reply(result)
 
 
 # ------------------------------------------------------------------- failures

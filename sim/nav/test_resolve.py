@@ -326,16 +326,20 @@ def test_object_slot_only_when_laya_commits():
 
 
 @pytest.mark.parametrize('intent', ['pickup', 'drop'])
-def test_pickup_drop_flagged_unsupported_never_downgraded(intent):
-    assert not actions.available(intent)
+def test_pickup_drop_keep_intent_and_object_now_executable(intent):
+    # Capability flipped when grasp.py landed: pickup/drop are 'sim', so
+    # resolve() no longer flags them unsupported and actions.to_command
+    # yields the g:/d: token. Gating itself is UNCHANGED (route/margin
+    # still decide) - only the capability truth changed. The intent and
+    # object slot are still kept verbatim, never downgraded.
+    assert actions.available(intent)
     utterance = 'pick up the apple' if intent == 'pickup' else 'drop the apple'
     out = resolver.resolve(utterance, state=STATE,
                            agent=FakeAgent(confident(intent, obj='apple')))
     assert out['intent'] == intent  # reported as itself, not downgraded
-    assert out['unsupported'] is True
+    assert out['unsupported'] is False
     assert out['args']['object'] == 'apple'
-    assert out['command'] is None
-    assert 'no executor' in out['reason']
+    assert out['command'] == ('g:apple' if intent == 'pickup' else 'd:apple')
 
 
 # --------------------------------------------------------------------- stop

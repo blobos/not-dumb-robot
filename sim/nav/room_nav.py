@@ -68,6 +68,8 @@ Commands
   3  go to living room
   s  scan here (capture, flash, report)
   f  toggle flash here
+  g:<object>  grasp an object (e.g. g:cup) - grasp.py
+  d:<object>  drop an object (e.g. d:cup)
   q  quit
 """
 # Printed once at startup instead of the menu when there is no stdin loop:
@@ -350,6 +352,22 @@ class RoomNav(Node):
                 print('  flash %s: %s'
                       % ('on' if self.flash_on else 'off',
                          'ok' if ok else detail))
+        elif cmd.startswith(('g:', 'd:')):
+            # Grasp/drop tokens (option (b)'s hand-drivable spelling):
+            # delegate the whole sequence to grasp.py - this file only
+            # routes, exactly as 's'/'f' route to scan/flash helpers.
+            # grasp.py prints "grasp pickup: {...}" / "grasp drop: {...}",
+            # which execute.run parses as the verdict.
+            import grasp as grasp_mod
+            verb, _, obj = cmd.partition(':')
+            obj = obj.strip()
+            if not obj:
+                print('  grasp: no object in %r' % cmd)
+            else:
+                fn = grasp_mod.grasp if verb == 'g' else grasp_mod.drop
+                res = fn(obj)
+                print('grasp %s: %s' % ('pickup' if verb == 'g' else 'drop',
+                                       res), flush=True)
         elif cmd in wp.STOPS:
             self.do_stop(cmd)
         elif cmd:

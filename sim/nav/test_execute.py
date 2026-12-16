@@ -402,3 +402,50 @@ class _FakeAgent(object):
                 room=choice('living', {'living': 0.9, 'base': 0.1})),
             usage={}, model='fake-laya')
 
+
+
+# ------------------------------------------------------------- grasp tokens
+#
+# Mock-level executor tests (no sim): room_nav's "grasp pickup: {...}" line
+# is faked on stdout, and run() must (a) return a grasp-stamped state on a
+# verified grasp, (b) return None with last_error on a failed grasp - never
+# a success claim - and (c) set last_grasp either way.
+
+GRASP_OK = "{'ok': True, 'method': 'attach', 'reason': '', 'gripper': 0.01, 'held': 'cup', 'object_pose': (-4.62, 0.42, 0.32), 'offset': (0.1, 0.0, -0.05)}"
+GRASP_FAIL = "{'ok': False, 'method': 'none', 'reason': 'arm did not reach the grasp pose', 'gripper': 1.57, 'held': None, 'object_pose': None, 'offset': None}"
+PICKUP = dict(intent='pickup', args=dict(object='cup'), command='g:cup',
+              unsupported=False)
+
+
+def test_grasp_success_returns_stamped_state(monkeypatch, no_pull):
+    calls, fake = _recorder(
+        scan_stdout="grasp pickup: %s\n" % GRASP_OK)
+    monkeypatch.setattr(execute.subprocess, 'run', fake)
+    state = execute.run(PICKUP, timeout=5)
+    assert state is not None
+    assert state['grasp']['ok'] is True
+    assert state['grasp']['method'] == 'attach'
+    assert state['grasp']['held'] == 'cup'
+    assert execute.run.last_grasp['ok'] is True
+    assert execute.run.last_error is None
+    scan_cmds = [a[-1] for a, _ in calls if 'room_nav.py' in a[-1]]
+    assert scan_cmds and 'g:cup' in scan_cmds[0]
+
+
+def test_grasp_failure_returns_none_with_reason(monkeypatch, no_pull):
+    calls, fake = _recorder(
+        scan_stdout="grasp pickup: %s\n" % GRASP_FAIL)
+    monkeypatch.setattr(execute.subprocess, 'run', fake)
+    assert execute.run(PICKUP, timeout=5) is None
+    assert execute.run.last_grasp['ok'] is False
+    assert 'grasp failed' in execute.run.last_error
+    assert 'arm did not reach' in execute.run.last_error
+
+
+def test_parse_grasp_tolerates_noise_and_garbage():
+    assert execute._parse_grasp('noise\ngrasp pickup: %s\nmore' % GRASP_OK)['ok']
+    assert execute._parse_grasp('grasp drop: %s' % GRASP_FAIL)['ok'] is False
+    assert execute._parse_grasp('no grasp line here') is None
+    assert execute._parse_grasp('grasp pickup: {not a dict') is None
+    assert execute._parse_grasp('') is None
+

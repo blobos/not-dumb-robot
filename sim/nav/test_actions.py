@@ -54,12 +54,15 @@ class TestVocabulary(unittest.TestCase):
         self.assertTrue(q['instructions'])
 
     def test_unavailable_actions_are_marked_not_hidden(self):
-        # pickup/drop are defined but have no executor. They stay in the
-        # vocabulary (the proposal names them) and are marked, so the robot
-        # says it cannot rather than trying and failing.
-        self.assertFalse(actions.available('pickup'))
-        self.assertFalse(actions.available('drop'))
+        # Every proposal action is executable in this stack now: pickup/drop
+        # flipped to 'sim' when grasp.py landed (capability 'none' means
+        # "no executor exists at all", never "not implemented yet"). A
+        # per-run grasp failure is reported as a failure by the executor,
+        # not by flipping capability back.
+        self.assertTrue(actions.available('pickup'))
+        self.assertTrue(actions.available('drop'))
         self.assertTrue(actions.available('inspect'))
+        self.assertTrue(actions.available('navigate'))
 
     def test_room_slots_match_the_navigable_stops(self):
         import waypoints as wp
@@ -105,6 +108,18 @@ class TestExecutorSeam(unittest.TestCase):
     def test_room_action_without_a_room_has_no_command(self):
         self.assertIsNone(actions.to_command('inspect', {}))
         self.assertIsNone(actions.to_command('inspect', {'room': 'attic'}))
+
+    def test_grasp_actions_map_onto_grasp_tokens(self):
+        # pickup/drop are real tokens now (room_nav g:/d: -> grasp.py),
+        # not None. Without an object there is nothing to grasp, so None.
+        self.assertEqual(actions.to_command('pickup', {'object': 'apple'}),
+                         'g:apple')
+        self.assertEqual(actions.to_command('drop', {'object': 'cup'}),
+                         'd:cup')
+        self.assertEqual(actions.request_token('pickup', {'object': 'cup'}),
+                         'g:cup')
+        self.assertIsNone(actions.to_command('pickup', {}))
+        self.assertIsNone(actions.to_command('drop', {'object': None}))
 
     def test_conversational_actions_have_no_keypress(self):
         # These belong to the LLM lane; the executor must not invent a drive
@@ -217,14 +232,18 @@ class TestDecide(unittest.TestCase):
         # Slots are not even asked for a decision we will not execute.
         self.assertEqual(len(agent.calls), 1)
 
-    def test_unavailable_action_is_declared_not_attempted(self):
-        agent = StubAgent({'action': _choice('pickup', 0.9)})
+    def test_pickup_is_accepted_now_that_grasp_has_an_executor(self):
+        # pickup flipped to capability 'sim' when grasp.py landed. A
+        # confident pickup with an object slot is accepted with its g:
+        # token; a per-run failure is the executor's to report, not this
+        # gate's. (Decide asks slots in a second call, as for inspect.)
+        agent = StubAgent({'action': _choice('pickup', 0.9),
+                           'object': _choice('apple', 0.9)})
         out = decide.decide(agent, {'room': 'kitchen'}, 'grab the apple',
                             candidate_labels=['apple', 'cup'])
-        self.assertFalse(out['accepted'])
+        self.assertTrue(out['accepted'])
         self.assertEqual(out['action'], 'pickup')
-        self.assertIn('no executor', out['reason'])
-        self.assertNotIn('command', out)
+        self.assertEqual(out['command'], 'g:apple')
 
     def test_room_action_without_a_room_is_not_executed(self):
         # The room slot came back empty, so there is nowhere to drive.
