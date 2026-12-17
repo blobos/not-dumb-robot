@@ -16,13 +16,15 @@
 # ollama lane has no venv: it is a system service, verified and never
 # installed or pulled by this script.
 #
-# GPU contention is real on this host: with qwen3.6:27b resident it holds
-# ~22 GB of the RTX 4090's 24 GB, and a YOLO CUDA run then fails with
-# `CUDA error: CUBLAS_STATUS_ALLOC_FAILED` (device='cpu' succeeds). So this
-# script never runs CUDA inference: vision only constructs the model, and
-# whisper runs int8 on CPU. Sequence GPU work yourself: unload ollama
-# (`ollama stop qwen3.6:27b`) before CUDA detection/training, or keep
-# detection on CPU while Qwen is resident.
+# GPU contention is real on this host. The lane default is qwen3:1.7b (see
+# llm.MODEL; commit 35f5cdb reversed the 27b after measurement), which is
+# small enough to co-exist. The opt-in qwen3.6:27b is not: with it resident
+# it holds ~22 GB of the RTX 4090's 24 GB, and a YOLO CUDA run then fails
+# with `CUDA error: CUBLAS_STATUS_ALLOC_FAILED` (device='cpu' succeeds). So
+# this script never runs CUDA inference: vision only constructs the model,
+# and whisper runs int8 on CPU. Sequence GPU work yourself: unload ollama
+# (`ollama stop qwen3.6:27b` if you opted into it) before CUDA
+# detection/training, or keep detection on CPU while Qwen is resident.
 #
 # Honest limit, measured 2026-12-16: installing ultralytics does NOT make
 # detection work on this scene. Stock yolo26n.pt on
@@ -44,7 +46,7 @@ YOLO_WEIGHTS="$WEIGHTS_DIR/yolo26n.pt"
 VOICE_MODEL="$VOICES_DIR/en_US-lessac-medium.onnx"
 VOICE_URL="https://huggingface.co/rhasspy/piper-voices/resolve/v1.0.0/en/en_US/lessac/medium"
 WHISPER_MODEL="base.en"
-OLLAMA_MODEL="${ROBOT_LLM_MODEL:-qwen3.6:27b}"
+OLLAMA_MODEL="${ROBOT_LLM_MODEL:-qwen3:1.7b}"
 OLLAMA_URL="${ROBOT_LLM_URL:-http://127.0.0.1:11434}"
 BACKEND=auto
 WANT_MODEL=1
@@ -59,7 +61,12 @@ while [ $# -gt 0 ]; do
       shift
       [ $# -gt 0 ] || { echo "error: --skip needs a lane name" >&2; exit 2; }
       SKIP="${SKIP:+$SKIP,}$1" ;;
-    -h|--help) sed -n '2,33p' "${BASH_SOURCE[0]}"; exit 0 ;;
+    # Header = lines 2.. the `set -euo pipefail` line, exclusive: range is
+    # derived, not a hardcoded line number, so editing the header cannot
+    # silently truncate --help.
+    -h|--help)
+      sed -n '2,/^set -euo pipefail$/p' "${BASH_SOURCE[0]}" | sed '$d'
+      exit 0 ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
   shift

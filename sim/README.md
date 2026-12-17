@@ -60,7 +60,7 @@ environment:
 | `.venv-vision` | ultralytics 8.4.239 + torch cu129 | its torch/nvidia-* stack is the heaviest churn risk |
 | `.venv-audio` | faster-whisper 1.2.1 + ctranslate2 4.9.3, `av<17` pinned | cTranslate2 is self-contained; keeps PyTorch out of the audio lane |
 | `.venv-tts` | piper-tts 1.9.1 | onnxruntime-only; nothing else needs it |
-| *(no venv)* | ollama serving `qwen3.6:27b` (system service) | verified only — the script never pulls models; run `ollama pull qwen3.6:27b` yourself if absent |
+| *(no venv)* | ollama serving `qwen3:1.7b` (system service) | verified only — the script never pulls models; run `ollama pull qwen3:1.7b` yourself if absent |
 
 Downloads land in gitignored repo paths, not `/tmp` or the CWD: stock YOLO
 weights (~5 MB) in `sim/weights/yolo26n.pt` (the script `chdir`s there before
@@ -79,7 +79,9 @@ transcribes it back, non-empty (`base.en`, CPU/int8). piper-tts 1.9.1 warns
   "sports ball 0.51" and nothing else — flat-shaded primitives are not COCO.
   Detection needs a model *trained* on sim data (`gen_dataset.py` +
   `yolo train`); see [Real object detection](#real-object-detection-yolo).
-* **The lanes compete for the one GPU.** With `qwen3.6:27b` resident it holds
+* **The lanes compete for the one GPU.** The lane default is `qwen3:1.7b`
+  (`llm.MODEL`, reversed from the 27b in commit `35f5cdb`), small enough to
+  co-exist. The opt-in `qwen3.6:27b` is not: with it resident it holds
   ~22 GB of the RTX 4090's 24 GB, and a YOLO CUDA run then fails with
   `CUDA error: CUBLAS_STATUS_ALLOC_FAILED` (`device='cpu'` succeeds). So
   `setup_all.sh` never runs CUDA inference (vision only constructs the
@@ -946,16 +948,19 @@ importing the module connects to nothing.
 
 | Item | Value |
 |---|---|
-| Model (default) | `qwen3.6:27b` (17 GB, Q4_K_M) — one constant, `llm.MODEL` |
-| Why this model | Already resident (`ollama list` on this host, RTX 4090 24 GB); the proposal's "Qwen 1.7b" naming is out of date. Also resident, unused: `qwen-3.6-kctx-gpu:latest`, `qwen3.6:35b-a3b-q4_K_M` (23 GB each) |
+| Model (default) | `qwen3:1.7b` (1.4 GB on disk, ~2.0 GB resident) — one constant, `llm.MODEL` |
+| Why this model | Measured on this host (RTX 4090 24 GB): 0.07 s warm, 1.12 s cold load, and the same sentence as the 27b on this task. The 27b was the first default and was reversed in commit `35f5cdb` (0.44 s warm, 15.3 s cold, 23.5 GB resident — under 1 GB free, which starved every other CUDA lane). Opt back in with `ROBOT_LLM_MODEL=qwen3.6:27b` |
 | Endpoint | `POST http://127.0.0.1:11434/api/chat` (`think: false`, streaming off) |
 | Settings | `temperature 0.2`, `seed 42`, `num_predict 80`, `num_ctx 4096` — low/seeded so a demo transcript does not wander between runs |
 | Grounding | System prompt: one short sentence, only what the passed state says, no invented objects; the state's `missing` list is absence, never described as present |
-| Measured latency | **0.6–1.6 s** per sentence with the model resident (~1 s typical, 31 tokens ≈ 20 tok/s eval); **~15–19 s cold** on the first call after idle eviction (17 GB loaded from disk, GPU-resident after) |
+| Measured latency | **0.07 s warm / 1.12 s cold** for `qwen3:1.7b` (commit `35f5cdb`); with `ROBOT_LLM_MODEL=qwen3.6:27b` instead, 0.44 s warm and ~15 s cold on the first call after idle eviction (17 GB loaded from disk, GPU-resident after) |
 | Hard timeout | **30 s** default (`ROBOT_LLM_TIMEOUT`): covers a cold load, still bounds a hung server. A slow model can never hang a robot turn |
 
 Measured live 2026-12-16 on the RTX 4090, from the committed fixture
-`sim/captures/state_kitchen.json`:
+`sim/captures/state_kitchen.json`. Recorded while `qwen3.6:27b` was the
+lane default (before commit `35f5cdb`); the sentences are one-sentence
+prose either way, but the timings are the 27b's and are kept as the
+measurement that motivated the reversal:
 
 ```
 state summary : in the kitchen: centre (cup or fork or plate), left
@@ -970,7 +975,7 @@ missing case  : "I see an apple and a cup in the center of the kitchen."
 | Env var | Default | Effect |
 |---|---|---|
 | `ROBOT_LLM` | on | `0`/`false`/`no`/`off` disables the lane outright (no socket opened) |
-| `ROBOT_LLM_MODEL` | `qwen3.6:27b` | Override the model name without touching code |
+| `ROBOT_LLM_MODEL` | `qwen3:1.7b` | Override the model name without touching code (e.g. `qwen3.6:27b`, at the GPU cost in the note above) |
 | `ROBOT_LLM_URL` | `http://127.0.0.1:11434` | ollama base URL |
 | `ROBOT_LLM_TIMEOUT` | `30` | Hard per-call timeout, seconds |
 
