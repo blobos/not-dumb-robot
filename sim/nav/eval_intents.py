@@ -252,11 +252,19 @@ def _pct(k, n):
     return ('%.1f%% (%d/%d)' % (100.0 * k / n, k, n)) if n else 'n/a (0/0)'
 
 
-def render(summary, agent_desc='default resolver agent', state_desc='no state'):
-    """The measured table as text. Every rate carries its n."""
+def render(summary, agent_desc='default resolver agent', state_desc='no state',
+           dataset_desc=None):
+    """The measured table as text. Every rate carries its n.
+
+    ``dataset_desc`` lets a second set (``eval_holdout``) name itself instead
+    of inheriting this file's frozen-set line - a table that mislabels which
+    set it measured is worse than no table.
+    """
     n, labels = summary['n'], actions.labels()
     L = ['resolver accuracy on its own vocabulary - MEASURED',
-         'dataset: %d frozen utterances (LABELED in eval_intents.py)' % n,
+         'dataset: %s' % (dataset_desc
+                          or '%d frozen utterances (LABELED in eval_intents.py)'
+                          % n),
          'conditions: %s; %s' % (agent_desc, state_desc), '',
          'overall accuracy: %s' % _pct(summary['correct'], n), '',
          'per-intent (recall = correct/gold, precision = correct/predicted):',

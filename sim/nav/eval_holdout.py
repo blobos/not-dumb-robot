@@ -207,7 +207,9 @@ def _main(argv):
     print(frozen.render(
         summary, agent_desc='resolve.classify_batch, default (cached) agent',
         state_desc=('state from %s' % args.state) if args.state
-        else 'state=None (phrasing only, no camera state)'))
+        else 'state=None (phrasing only, no camera state)',
+        dataset_desc='%d HOLDOUT utterances (HOLDOUT in eval_holdout.py)'
+                     % len(HOLDOUT)))
     print('\nHOLDOUT SET - never tuned against; compare with the frozen number,'
           ' and report both.')
     if args.json:
