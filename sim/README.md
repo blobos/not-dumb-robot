@@ -1098,8 +1098,57 @@ calls agree and repeats are deterministic, so these are the integration's
 misses, not sampling noise.
 
 ```bash
-python3 -m pytest sim/nav/test_eval.py -q   # 9 tests, shape only, no model
+python3 -m pytest sim/nav/test_eval.py sim/nav/test_eval_holdout.py -q
+# ^ 17 tests (9 frozen + 8 holdout), shape only, no model
 ```
+
+#### The third retune: measured, rejected (2026-12-17)
+
+The 54.3% table above is the *pre-tune* state, kept as recorded. The
+current tree measures 73.4% (69/94) after commit `a5f93d7`, and a third
+retune was attempted on 2026-12-17 and **not shipped**, because it did
+not survive its own control. Both numbers, and the reason, in one place:
+
+```
+frozen set   (eval_intents.py)   69/94  73.4%   pair 17/24  room 14/20  ask 13/94
+holdout set  (eval_holdout.py)   69/94  73.4%   pair 21/24  room 16/19  ask 20/94
+```
+
+* **A holdout came first.** `eval_intents.LABELED` is the surface every
+  retune is judged against, which makes it a training set even when no
+  line is edited. `sim/nav/eval_holdout.py` is a second, disjoint set of
+  94 utterances (same counts, 12/12/12/12/12/10/12/12), written and
+  **committed before any tuning** (commit `29753b2`), with a test pinning
+  the two sets disjoint. Run it the same way:
+  `.venv/bin/python sim/nav/eval_holdout.py`.
+* **The buckets, 50 misses across both sets:** 22 vocabulary-gap
+  abstentions (the model answers `ask_clarification` instead of picking;
+  `chat` is 8), 13 stole-by-description (`navigate->stop` 3,
+  `drop->stop` 2, `stop->chat` 2), 12 genuine ambiguities the model
+  guessed on, and only **3** where the margin gate overrode an already
+  correct top-1. The gate is not the problem; neither is the room
+  vocabulary — re-reading Laya's room answer in isolation, all 20 frozen
+  and 19 holdout room-naming utterances answer the correct room.
+* **The candidate that looked best was noise.** Eight halt-flavoured
+  `stop` rewrites each beat baseline on both sets ("halt; do not
+  continue" gave 70/94 frozen and 74/94 holdout). Replacing a description
+  with **random English words** reaches +6 on the holdout by itself, and
+  so does an unrelated real description, so that gap is inside the noise.
+  Of the 10 utterances that candidate "fixed", 7 were `ask`→correct (the
+  clarify bucket reshuffling, and it is a wash — fewer false asks costs
+  genuine ambiguities one-for-one) and exactly one was a real `stop`.
+  The completion-sense navigation it stopped stealing went to `chat`
+  and `ask_clarification` instead of to `navigate`.
+* **Recommendation:** do not ship description churn. 73.4% is where this
+  encoder and this 8-label vocabulary sit; the abstention/ambiguity pair
+  trades off one-for-one, so no one-clause rewrite moves the ceiling. A
+  real gain has to come from outside the description surface — more
+  encoder capability, a state-conditioned call (the harness is
+  `state=None` by design), or a second disagreeing signal.
+* **Judge both numbers.** On the frozen set alone several rejected
+  candidates looked like wins. Any future retune should report the
+  frozen set **and** the holdout, and treat a frozen gain with a flat
+  holdout as overfitting, not progress.
 
 #### Known limits (this layer)
 
@@ -1112,8 +1161,12 @@ python3 -m pytest sim/nav/test_eval.py -q   # 9 tests, shape only, no model
   verified route is the attach lock, not friction (see the Grasp section);
   a failed grasp is reported as a failure with its reason, never as success.
 * Emergency words (`stop`/`halt`/`freeze`, un-negated) bypass the model —
-  75.0% (9/12) of gold stops. The rest is the model, which over-predicts
-  `stop` (above).
+  75.0% (9/12) of gold stops. The rest is the model, whose `stop`
+  over-prediction (above) is concentrated on completion-sense
+  "return/go back to base" and "put it down now" phrasing. Rewording
+  `stop` fixes those only by moving them to `chat`/`ask_clarification`,
+  which is why that change was measured and rejected (see "The third
+  retune" above).
 
 ## Grasp and drop (grasp executor)
 
