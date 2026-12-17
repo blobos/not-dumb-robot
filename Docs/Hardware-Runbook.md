@@ -251,9 +251,15 @@ arecord -q -t wav -f S16_LE -r 16000 -c 1 -d 5 \
         -D plughw:1,0 /tmp/check.wav
 ffmpeg -hide_banner -i /tmp/check.wav -af astats -f null - 2>&1 \
        | grep -E 'RMS level dB|Peak level dB'
-#   PASS: RMS around -20 to -30 dB and Peak near -6 to -12 dB while
-#         speaking. RMS below about -45 dB means nothing reached the mic -
-#         do not proceed, fix the device first.
+#   PASS: Peak near -6 to -12 dB AND RMS clearly above -20 dB while speaking.
+#   FAIL: RMS below about -22 dB. Do not proceed - fix the device first.
+#
+#   Do NOT use a wide "RMS -20 to -30 dB" band as the pass test. Measured on
+#   this host, a room with nobody speaking records at RMS -29.5 dBFS
+#   (1101 on the 16-bit scale), i.e. inside a casual band. The level that
+#   separates speech is PEAK, not RMS: room noise peaks around -17 dBFS
+#   (peak ~4900) while speech pushes the peak toward full scale. Judge on
+#   peak, treat RMS only as "is the device open at all".
 
 # 3. Transcribe that real capture. This is the gap being closed.
 .venv/bin/python sim/nav/stt.py /tmp/check.wav
@@ -805,11 +811,17 @@ blocklist, so it passes all four tests.
 **Fix (not applied - a behaviour change in `stt.py`, outside this task's scope).**
 Two candidates, in order of preference:
 
-1. **An energy floor.** `arecord` already produces the samples; a clip whose RMS
-   is below a floor (measured here: room noise sits around RMS 1050-1190 on the
-   16-bit scale; Section 3.5 step 2 says what speech looks like) cannot contain a
-   command. This is a threshold on measured data rather than another blocklist
-   entry, and it is what the real-capture evidence points at.
+1. **An energy floor.** `arecord` already produces the samples, so the level is
+   available without any new dependency. Measured on this host, an empty room
+   sits at **RMS 1050-1190 (about -29.5 dBFS), peak ~4900 (-17 dBFS)**. That is
+   the floor the gate should refuse below.
+
+   **Use peak, not RMS, as the discriminator.** This is measured, not assumed:
+   room noise at -29.5 dBFS RMS is loud enough to defeat a naive RMS threshold,
+   and it is exactly the noise band that produced the `"I'm coming"` transcript.
+   Peak separates the two cases cleanly because speech pushes the peak toward
+   full scale while room noise does not. An RMS-only gate would have to sit so
+   high it started refusing quiet speech.
 2. **Extend `_HALLUCINATIONS`** with this phrase and its variants - cheap, but it
    is a blocklist and the next hallucination is not on it.
 
@@ -867,3 +879,44 @@ changes the execution path this task was told to leave alone.
 Not claimed: anything about a physical JetRover. Section 0 explains why, Section
 6 says how to get it, and `Docs/Technical-Report.md` Section X Table II keeps
 "Physical JetRover hardware run" at **Outstanding**.
+
+## 9. Next work, indexed by what actually blocks it
+
+Section 7 is the defect detail; this is the routing table. An item is
+*actionable* only if it can be finished and verified in this tree without a
+robot, a microphone, or a design decision from a human.
+
+| Item | Actionable here? | Blocked on | Where |
+|---|---|---|---|
+| **H-6** mic energy floor | **Yes** - code + test, measurement is in hand | nothing | Section 7 H-6 |
+| **H-1** liveness greps a literal | **Yes** - one function in `execute.py` | a decision: rename vs split (see below) | Section 7 H-1 |
+| **H-5** no non-container transport | No | a design decision: `ROBOT_TRANSPORT=exec\|dds` | Section 7 H-5 |
+| **H-4** `/odom` only | No | does the robot have a map frame at all? | Section 7 H-4 |
+| **Phase 2** hardware measurements | No | a physical JetRover | Section 6 |
+| **Human speech check** | No | a person with a microphone | Section 3.5 |
+
+### Why H-1 needs a decision before it is a one-line fix
+
+`sim_running()` is called in two different senses: "is the simulation up" (a
+host-side preflight) and "is a camera topic present" (what the function actually
+tests). On hardware the first question is meaningless and the second is the real
+one. Renaming it `camera_topic_present()` and matching `camera.rgb_topic()` is
+the smaller change but it silently changes what `execute.run()` means by
+"running"; splitting the two questions is more honest but touches callers. Both
+are behaviour changes to a file a previous task deliberately froze, so this
+needs to be picked, not assumed.
+
+### Ordered recommendation
+
+1. **H-6.** It is the only open item that is a safety defect rather than a
+   missing feature, the evidence is measured, and the fix is contained: a level
+   gate in `stt.py` plus two tests. It does not touch the four frozen files.
+2. **H-1**, once the rename-vs-split decision is made.
+3. **H-5**, once a transport shape is chosen. This is the gate on Phase 2 - until
+   it lands, `execute.run()` cannot address a robot at all.
+4. **H-4**, once a pose source is chosen.
+5. **Phase 2** and the **human speech check** whenever the hardware and a person
+   are in the same room as the robot.
+
+Nothing in this list changes `Docs/Technical-Report.md` Section X Table II until
+Phase 2 runs. That is deliberate.
