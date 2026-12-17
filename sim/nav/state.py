@@ -46,12 +46,17 @@ def _band(u, width):
 
 
 def build(frame, room=None, detections=None, min_confidence=0.0,
-          expect=None, palette=None):
+          expect=None, palette=None, backend='palette', weights=None,
+          device=None):
     """State dict for one inspection.
 
     ``frame`` is an RGB array, ``detections`` the output of
-    :func:`detector.detect` (computed here when omitted). The result is plain
-    JSON types all the way down.
+    :func:`detector.detect`. Either pass detections in or name a ``backend``;
+    the default is ``'palette'`` because that lane needs nothing installed, and
+    ``backend='yolo'`` (with ``weights``) raises
+    :class:`detector.BackendUnavailable` when the model is missing rather than
+    silently producing an empty state. The result is plain JSON types all the
+    way down and has the *same shape* whichever backend produced it.
 
     ``expect`` is the waypoint's list of objects that should be on this
     surface. Discovery alone can miss one that is genuinely there - at some
@@ -64,8 +69,9 @@ def build(frame, room=None, detections=None, min_confidence=0.0,
     absence.
     """
     h, w = frame.shape[:2]
-    dets = detector.detect(frame, palette=palette) if detections is None \
-        else detections
+    dets = detector.detect(frame, backend=backend, palette=palette,
+                           weights=weights, device=device) \
+        if detections is None else detections
     objects = []
     for det in dets:
         if det.confidence < min_confidence:
@@ -73,6 +79,7 @@ def build(frame, room=None, detections=None, min_confidence=0.0,
         objects.append(dict(
             label=det.label,
             # The set the label could be, when the backend is honest about it.
+            # A trained class is a single label, so `possible` is one name.
             possible=det.family.split('|') if '|' in det.family
             else [det.label],
             confidence=round(det.confidence, 2),
@@ -96,9 +103,23 @@ def build(frame, room=None, detections=None, min_confidence=0.0,
         expected=sorted(expect) if expect else None,
         missing=missing,
         summary=_summary(room, objects, missing),
-        source=(objects[0]['source'] if objects else None),
+        source=_source(objects),
         at=time.strftime('%Y-%m-%dT%H:%M:%S'),
     )
+
+
+def _source(objects):
+    """Which lane produced this state (``'palette'`` / ``'yolo'`` / None).
+
+    Read from the objects rather than from a parameter: the frame's own
+    detections are the truth about where they came from, and a caller that
+    passed ``detections=`` never named a backend at all.
+    """
+    if not objects:
+        return None
+    names = sorted({o['source'] for o in objects if o.get('source')})
+    return names[0] if len(names) == 1 else 'mixed'
+
 
 
 def _missing(objects, expect, palette=None):

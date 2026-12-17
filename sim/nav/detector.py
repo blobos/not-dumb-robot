@@ -13,13 +13,17 @@ Honest status of each backend on this project:
 
 ``yolo``
     Runs *any* Ultralytics weights you point it at, including a custom model
-    trained from ``gen_dataset.py``. Untrained COCO weights are useless here -
-    stock ``yolo26n.pt`` on these frames reports "sports ball", "person" and
-    nothing else, because the scene is flat-shaded primitives it never saw.
-    Without Ultralytics installed it raises :class:`BackendUnavailable` rather
-    than silently returning nothing, so a missing install cannot look like
-    "the room is empty".
+    trained from ``gen_dataset.py`` (``sim/nav/train_yolo.py``). Untrained COCO
+    weights are useless here - stock ``yolo26n.pt`` on the committed kitchen
+    frame reports one wrong box, "sports ball", because the scene is
+    flat-shaded primitives it never saw (measured by
+    ``sim/nav/stock_baseline.py``). Without Ultralytics installed *or* without
+    loadable weights it raises :class:`BackendUnavailable` rather than silently
+    returning nothing, so a missing install cannot look like "the room is
+    empty".
 """
+
+import os
 
 import numpy as np
 
@@ -89,7 +93,13 @@ def detect_palette(img_rgb, palette=None, expect=None):
 
 
 class YoloBackend(object):
-    """Lazy Ultralytics wrapper; loads weights once, reuses the model."""
+    """Lazy Ultralytics wrapper; loads weights once, reuses the model.
+
+    ``weights`` may be a stock checkpoint or one produced by
+    ``sim/nav/train_yolo.py``. Both missing files and unloadable files raise
+    :class:`BackendUnavailable`: a caller that asked for YOLO must never be
+    handed an empty list because the install or the checkpoint went away.
+    """
 
     def __init__(self, weights, conf=0.25, device=None):
         try:
@@ -98,8 +108,18 @@ class YoloBackend(object):
             raise BackendUnavailable(
                 'ultralytics is not installed; train/download a model or use '
                 'the palette backend (pip install ultralytics)') from exc
-        self.names = None
-        self._model = YOLO(weights)
+        if not weights:
+            raise BackendUnavailable('backend=yolo needs weights=<path.pt>')
+        if not os.path.isfile(weights):
+            raise BackendUnavailable(
+                'YOLO weights not found: %s (train one with '
+                'sim/nav/train_yolo.py, or use the palette backend)'
+                % weights)
+        try:
+            self._model = YOLO(weights)
+        except Exception as exc:  # a truncated or non-model file
+            raise BackendUnavailable(
+                'could not load YOLO weights %s: %s' % (weights, exc)) from exc
         self.conf = conf
         self.device = device
         self.names = self._model.names
@@ -121,13 +141,13 @@ def detect(img_rgb, backend='palette', palette=None, weights=None,
     """Detections in ``img_rgb`` using the named backend.
 
     ``backend='palette'`` is the default because it needs nothing installed.
-    ``backend='yolo'`` needs ``weights`` and raises :class:`BackendUnavailable`
-    when Ultralytics or the weights are missing.
+    ``backend='yolo'`` needs ``weights`` (or ``$ROBOT_YOLO_WEIGHTS``) and raises
+    :class:`BackendUnavailable` when Ultralytics or the weights are missing.
     """
     if backend == 'palette':
         return detect_palette(img_rgb, palette)
     if backend == 'yolo':
-        if not weights:
-            raise BackendUnavailable('backend=yolo needs weights=<path.pt>')
+        weights = weights or os.environ.get('ROBOT_YOLO_WEIGHTS')
         return YoloBackend(weights, conf=conf, device=device)(img_rgb)
     raise ValueError('unknown backend %r (use palette or yolo)' % (backend,))
+

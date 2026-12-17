@@ -26,6 +26,22 @@ Writes the standard layout Ultralytics expects::
     dataset/images/{train,val}/*.png
     dataset/labels/{train,val}/*.txt
     dataset/data.yaml
+    dataset/meta.jsonl          # pose + surface per frame, plus box counts
+
+``meta.jsonl`` exists so a frame can be re-checked later without guessing its
+pose: the colour lane (``detect.verify_frame``) projects known world points and
+needs the *capture* pose, which is exactly what this file records. Without it a
+held-out frame can be scored by a detector but not by the colour lane, and the
+two lanes could not be compared on the same frames.
+
+To make a held-out set that training never saw, run again with a different
+``--seed`` into a different directory (and ``--split 1.0`` so nothing lands in
+``val/``). The seed drives the pose sampler, so different seeds = disjoint
+viewpoints, not resampled copies:
+
+    python3 sim/nav/gen_dataset.py /tmp/dataset --per-object 100 --seed 0
+    python3 sim/nav/gen_dataset.py /tmp/heldout --per-object 20 --seed 7 \
+        --split 1.0
 """
 
 import argparse
@@ -159,6 +175,8 @@ def capture(out_path, topic='/depth_cam/depth_cam', settle=0.4):
 
 def build(out_dir, per_object, world, topic, seed, split=0.8):
     """Generate the dataset; returns the number of frames actually written."""
+    import json
+
     import label
     import scene
     from collections import Counter
@@ -168,6 +186,8 @@ def build(out_dir, per_object, world, topic, seed, split=0.8):
     lab_dir = os.path.join(out_dir, 'labels')
     for sub in (img_dir, lab_dir):
         os.makedirs(sub, exist_ok=True)
+    meta_path = os.path.join(out_dir, 'meta.jsonl')
+    meta = []
 
     # Aim at one surface per frame, chosen by which waypoint sees most of the
     # objects - but sample all of them, since e.g. the living room has two.
@@ -214,7 +234,20 @@ def build(out_dir, per_object, world, topic, seed, split=0.8):
             f.write('\n'.join(lines) + '\n')
         for name in found:
             counts[name] += 1
+        # The colour lane needs the capture pose and the waypoint whose
+        # `expect` list applies; record both so a held-out frame can be scored
+        # by palette *and* yolo without guessing anything later.
+        meta.append(dict(stem=stem, surface=key, room=surface['room'],
+                         # pose the projection used: x, y from Gazebo, yaw as
+                         # reported - degrees, matching label.py's CLI.
+                         pose=[round(x, 4), round(y, 4),
+                               round(math.degrees(yaw), 3)],
+                         boxes=sorted(found)))
         n_written += 1
+
+    with open(meta_path, 'w') as f:
+        for row in meta:
+            f.write(json.dumps(row) + '\n')
 
     # Deterministic train/val split on the frame index, so re-running with the
     # same seed does not leak a validation frame into training.
@@ -254,13 +287,18 @@ def _main(argv):
                     help='frames per surface (4 surfaces -> 4x this)')
     ap.add_argument('--world', default='robot_world')
     ap.add_argument('--topic', default='/depth_cam/depth_cam')
-    ap.add_argument('--seed', type=int, default=0)
+    ap.add_argument('--seed', type=int, default=0,
+                    help='pose sampler seed; a different seed gives a '
+                         'disjoint held-out set')
+    ap.add_argument('--split', type=float, default=0.8,
+                    help='fraction of frames into images/train '
+                         '(1.0 = every frame, for a held-out set)')
     args = ap.parse_args(argv)
 
     set_arm(ARM_POSES['look_down'])
     time.sleep(3.0)
     n = build(args.out_dir, args.per_object, args.world, args.topic,
-              args.seed)
+              args.seed, split=args.split)
     return 0 if n else 1
 
 
