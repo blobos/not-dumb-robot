@@ -46,7 +46,8 @@ import time
 # nav/ is copied in beside this file; import the modules, not the package.
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-import detect as detector  # noqa: E402
+import detect as colour  # noqa: E402   (waypoint verification: colour, by design)
+import detector  # noqa: E402          (discovery backends: palette | yolo)
 import flash  # noqa: E402
 import state as world_state  # noqa: E402
 import waypoints as wp  # noqa: E402
@@ -126,6 +127,32 @@ class RoomNav(Node):
         self.img = None
         self.flash_on = False
         self._queue = queue.Queue()
+        # Which lane produces the state written beside each scan. Colour is
+        # the default and stays the default until a trained model is measured
+        # better on held-out frames (sim/nav/eval_yolo.py, README section
+        # "Real object detection"); this is an env var rather than a CLI flag
+        # because `_parse_args` deliberately keeps the arg surface at zero or
+        # one token, and because the executor calls this node with a bare
+        # token.
+        #
+        # Verification (`detect.verify_frame`) is *not* switched by this: it
+        # stays colour on purpose, see detect.py's docstring - it projects the
+        # waypoint's known world positions, so it answers a different question
+        # than "what is in this frame", and a YOLO model with no pose prior is
+        # weaker at it, not stronger.
+        self.backend = os.environ.get('ROBOT_DETECTOR_BACKEND', 'palette')
+        self.weights = os.environ.get('ROBOT_YOLO_WEIGHTS')
+        if self.backend == 'yolo':
+            try:
+                # Fail at startup, not mid-drive: a missing checkpoint should
+                # stop the run before the robot moves, not silently turn every
+                # later scan into an empty state.
+                detector.YoloBackend(self.weights)
+            except detector.BackendUnavailable as exc:
+                raise SystemExit('ROBOT_DETECTOR_BACKEND=yolo is unusable: %s'
+                                 % exc)
+            print('state backend: yolo (%s); verification stays colour'
+                  % self.weights)
 
     # ---------------------------------------------------------------- inputs
     def _on_odom(self, msg):
@@ -279,8 +306,12 @@ class RoomNav(Node):
             PILImage.fromarray(self.img).save(path)
             print('  captured %s' % path)
             if waypoint and waypoint in wp.WAYPOINTS:
-                results = detector.verify_frame(self.img, waypoint, self.pose)
-                print(detector.summarise(results))
+                # Verification stays colour: it projects the waypoint's known
+                # world positions and scores colour in that window, so it
+                # answers "is the thing where the map says" - a question a
+                # pose-free detector is not better at. See detect.py.
+                results = colour.verify_frame(self.img, waypoint, self.pose)
+                print(colour.summarise(results))
             # The world state a decision model consumes, written beside the
             # frame so an external planner can read it without re-running CV.
             known = waypoint in wp.WAYPOINTS
@@ -288,8 +319,18 @@ class RoomNav(Node):
             # Pass the waypoint's expectation through so a discovery miss is
             # reported as "expected but not seen" rather than as absence.
             expect = wp.WAYPOINTS[waypoint]['expect'] if known else None
-            self.publish_state(
-                label, world_state.build(self.img, room=room, expect=expect))
+            try:
+                st = world_state.build(self.img, room=room, expect=expect,
+                                       backend=self.backend,
+                                       weights=self.weights)
+            except detector.BackendUnavailable as exc:
+                # The constructor already proved the backend usable, so this
+                # can only be a runtime failure (e.g. weights deleted mid-run).
+                # Say so rather than writing an empty state that would read as
+                # "no objects here" to a decision model.
+                print('  state backend %r failed: %s' % (self.backend, exc))
+                return path
+            self.publish_state(label, st)
             return path
         finally:
             if not was_on:
