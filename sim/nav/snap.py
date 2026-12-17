@@ -36,6 +36,7 @@ from sensor_msgs.msg import Image
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+import camera  # noqa: E402
 import classify as classifier  # noqa: E402
 import detector  # noqa: E402
 import state as world_state  # noqa: E402
@@ -84,7 +85,11 @@ def _draw_dets(img_rgb, dets):
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument('--out', help='where to write the PNG')
-    ap.add_argument('--topic', default='/depth_cam/depth_cam')
+    # Default comes from camera.py, so `--topic` and ROBOT_CAMERA_TOPIC agree
+    # and the sim-vs-hardware name lives in exactly one place.
+    ap.add_argument('--topic', default=camera.rgb_topic(),
+                    help='camera topic (default $ROBOT_CAMERA_TOPIC or %s)'
+                         % camera.SIM_RGB_TOPIC)
     ap.add_argument('--settle', type=float, default=0.5,
                     help='seconds of frames to discard first (default 0.5)')
     ap.add_argument('--raw', action='store_true',
@@ -125,7 +130,9 @@ def main(argv=None):
     if args.raw:
         return 0
 
-    palette = classifier.d.PALETTE
+    # ROBOT_PALETTE (via detect.active_palette) then --labels, in that order:
+    # the env var is a scene calibration, --labels an ad-hoc addition on top.
+    palette = classifier.d.active_palette()
     if args.labels:
         palette = classifier.merge_labels(palette, args.labels)
 

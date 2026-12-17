@@ -57,12 +57,52 @@ WINDOW_EXTENT = 0.08  # metres of surface the sampled window should cover
 SEARCH_PX = 36        # how far the window may slide to absorb pose error
 
 
+def active_palette(palette=None):
+    """The palette in force: an explicit dict, else ``ROBOT_PALETTE``, else PALETTE.
+
+    The values in ``PALETTE`` above are *rendered sim* colours, sampled from
+    real Gazebo frames under the scene light, not the SDF literals. They are
+    therefore calibrated to flat-shaded primitives and will not transfer to
+    real textures - that is a documented expectation, not a defect. This
+    function is the supported override: ``ROBOT_PALETTE=/path/to/pal.txt``
+    (a ``{"name": [r, g, b]}`` JSON file, same format as
+    ``classify.merge_labels``) so a real scene can be recalibrated without
+    editing this module.
+
+    ``verify_frame`` still needs a *waypoint* to know where to look, so a
+    recoloured palette is only useful on hardware once the waypoint targets
+    and camera model are re-derived for the real furniture. See
+    ``Docs/Hardware-Runbook.md``.
+    """
+    if palette is not None:
+        return palette
+    path = None
+    try:
+        import camera
+        path = camera.palette_path()
+    except ImportError:  # standalone use of detect.py with no sibling module
+        import os
+        path = (os.environ.get('ROBOT_PALETTE') or '').strip() or None
+    if not path:
+        return PALETTE
+    import json
+    with open(path) as f:
+        extra = json.load(f)
+    merged = dict(PALETTE)
+    for name, rgb in extra.items():
+        if len(rgb) != 3:
+            raise ValueError('%s: expected [r, g, b], got %r' % (name, rgb))
+        merged[name] = tuple(int(c) for c in rgb)
+    return merged
+
+
+
 def _lab(rgb):
     return cv2.cvtColor(np.uint8([[rgb]]), cv2.COLOR_RGB2LAB)[0, 0].astype(
         np.float32)
 
 
-def _score(lab, name, u, v, half, tol):
+def _score(lab, name, u, v, half, tol, palette=None):
     """Fragment of a (2*half+1) square at (u, v) matching ``name``'s colour."""
     h, w = lab.shape[:2]
     x0 = int(round(u)) - half
@@ -71,26 +111,26 @@ def _score(lab, name, u, v, half, tol):
     if x0 < 0 or y0 < 0 or x1 > w or y1 > h:
         return None
     patch = lab[y0:y1, x0:x1].reshape(-1, 3)
-    dist = np.linalg.norm(patch - _lab(PALETTE[name]), axis=1)
+    dist = np.linalg.norm(patch - _lab((palette or PALETTE)[name]), axis=1)
     return float((dist < tol).mean())
 
 
-def _best_in(frame_lab, name, u, v, half, search, tol):
+def _best_in(frame_lab, name, u, v, half, search, tol, palette=None):
     """Best colour match in a small neighbourhood; returns (frac, du, dv)."""
     if search <= 0:
-        frac = _score(frame_lab, name, u, v, half, tol)
+        frac = _score(frame_lab, name, u, v, half, tol, palette)
         return (frac if frac is not None else 0.0), 0, 0
     best = (0.0, 0, 0)
     for dv in range(-search, search + 1, 4):
         for du in range(-search, search + 1, 4):
-            frac = _score(frame_lab, name, u + du, v + dv, half, tol)
+            frac = _score(frame_lab, name, u + du, v + dv, half, tol, palette)
             if frac is not None and frac > best[0]:
                 best = (frac, du, dv)
     return best
 
 
 def verify_frame(img_rgb, key, pose=None, tol=COLOUR_TOL,
-                 min_frac=MIN_HIT_FRAC, search=SEARCH_PX):
+                 min_frac=MIN_HIT_FRAC, search=SEARCH_PX, palette=None):
     """Check one frame against waypoint ``key``'s expected objects.
 
     ``pose`` is ``(x, y, yaw_rad)`` measured at capture time; it defaults to
@@ -109,6 +149,7 @@ def verify_frame(img_rgb, key, pose=None, tol=COLOUR_TOL,
     x, y = (pose[0], pose[1]) if pose else (w['x'], w['y'])
     yaw = (pose[2] if pose and len(pose) > 2 and pose[2] is not None
            else w['yaw'])
+    palette = active_palette(palette)
     lab = cv2.cvtColor(np.ascontiguousarray(img_rgb),
                        cv2.COLOR_RGB2LAB).astype(np.float32)
     out = []
@@ -121,7 +162,7 @@ def verify_frame(img_rgb, key, pose=None, tol=COLOUR_TOL,
         u, v, _depth = proj
         half = max(4, min(80, int(g.pixel_size(WINDOW_EXTENT, target,
                                                (x, y), yaw) / 2)))
-        frac, du, dv = _best_in(lab, name, u, v, half, search, tol)
+        frac, du, dv = _best_in(lab, name, u, v, half, search, tol, palette)
         cu, cv_ = int(round(u)) + du, int(round(v)) + dv
         out.append(dict(
             name=name, found=frac >= min_frac, frac=frac,

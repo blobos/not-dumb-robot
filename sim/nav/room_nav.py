@@ -46,9 +46,11 @@ import time
 # nav/ is copied in beside this file; import the modules, not the package.
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+import camera  # noqa: E402          (topic names: sim vs HiWonder stack)
 import detect as colour  # noqa: E402   (waypoint verification: colour, by design)
 import detector  # noqa: E402          (discovery backends: palette | yolo)
 import flash  # noqa: E402
+import geometry  # noqa: E402          (camera model, overridable at runtime)
 import state as world_state  # noqa: E402
 import waypoints as wp  # noqa: E402
 
@@ -119,8 +121,37 @@ class RoomNav(Node):
         self.create_subscription(Odometry, '/odom', self._on_odom, 10)
         self.create_subscription(
             JointState, '/joint_states', self._on_joints, 10)
-        self.create_subscription(Image, '/depth_cam/depth_cam',
-                                 self._on_image, 10)
+        # Camera topic: the sim publishes /depth_cam/depth_cam, the HiWonder
+        # stack publishes /depth_cam/rgb/image_raw. Resolved through
+        # camera.py so either stack is an env var (ROBOT_CAMERA_TOPIC), not an
+        # edit here. Logged unconditionally so a hardware run's log names the
+        # topic a scan actually read - the topics differ and the difference has
+        # bitten this project (Docs/Technical-Report.md Section X).
+        self.camera_topic = camera.rgb_topic()
+        self.create_subscription(Image, self.camera_topic, self._on_image, 10)
+        print('room_nav: camera topic %s' % self.camera_topic)
+        # Camera model: the projection in detect.py/geometry.py was measured in
+        # the sim (0.450 m, 18.5 deg down, 640x400). Unset env = sim model, so
+        # the sim path is unchanged; a hardware run passes ROBOT_CAM_* instead
+        # of editing geometry.py. Logged either way: verification that runs on
+        # the wrong camera model reports misses as if objects were absent.
+        try:
+            override = geometry.camera_from_env()
+        except ValueError as exc:
+            raise SystemExit('camera env var is unusable: %s' % exc)
+        if override:
+            model = geometry.apply_camera_params(override)
+            print('room_nav: camera model overridden: height %.3f m, '
+                  'pitch %.1f deg down, %dx%d, hfov %.1f deg'
+                  % (model['cam_height'], math.degrees(model['pitch_down']),
+                     int(model['width']), int(model['height']),
+                     math.degrees(model['hfov'])))
+        else:
+            model = geometry.camera_params()
+            print('room_nav: camera model (sim): height %.3f m, pitch %.1f '
+                  'deg down, %dx%d' % (model['cam_height'],
+                                       math.degrees(model['pitch_down']),
+                                       int(model['width']), int(model['height'])))
         self.request_sub = self.create_subscription(
             String, '/room_nav/request', self._on_request, 10)
         self.pose = None

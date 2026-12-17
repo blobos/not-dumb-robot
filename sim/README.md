@@ -649,12 +649,18 @@ topic:
 | sim (Gazebo Fortress) | `/depth_cam/depth_cam` | rgb8, 640x400, ~32 Hz, bridged by `ros_gz_bridge` |
 | real robot (HiWonder stack) | `/depth_cam/rgb/image_raw` | plus `/depth_cam/depth/image_raw` |
 
-The topic name appears in three places: `room_nav.py` subscribes to it,
-`snap.py` takes `--topic`, and `gen_dataset.py` takes `--topic`. Point those at
-the real camera and nothing else changes. Running the detector onboard (Jetson)
-versus on the PC does not change the code either: it is `cv2`/`numpy` and needs
-no GPU. A YOLO model is where that choice starts to matter, and it slots in
-behind the same two functions.
+The topic name is owned by `sim/nav/camera.py` and resolved from
+`ROBOT_CAMERA_TOPIC`. Three things read it: `room_nav.py` subscribes to it,
+`snap.py` defaults its `--topic` to it, and `gen_dataset.py` defaults its
+`--topic` to it. Set the variable and all three follow - `room_nav.py` also
+prints the topic at startup so the log says what was actually read. (It used to
+be three separate string literals, one of which had no override at all; this
+README claimed otherwise and was wrong - see `Docs/Hardware-Runbook.md` defect
+H-7.)
+
+Running the detector onboard (Jetson) versus on the PC does not change the code
+either: it is `cv2`/`numpy` and needs no GPU. A YOLO model is where that choice
+starts to matter, and it slots in behind the same two functions.
 
 ## Decision model: Laya picks the next action
 
@@ -915,19 +921,42 @@ Env vars: `ROBOT_STT_MODEL` (default `base.en`), `ROBOT_STT_PYTHON`,
 `/tmp/piper_voices/`, where this host's hand-verified round trip put
 the model), `ROBOT_TTS_PYTHON`, `ROBOT_TTS_TIMEOUT` (default 60 s).
 
-**Honest limit — the mic was not verified here (2026-12-16).** This PC
-has capture devices (`arecord -l`: webcam, PCH) and `arecord` records,
-but no user speech was ever captured, so `--voice` recording quality,
-device defaults, and clip timing are unverified on real speech. What
-is verified live on this host: the full `--wav` path (piper WAV →
-transcript shown → confirm → Laya resolves → reply) and the piper →
-whisper round trip as an automated test. The record/transcribe
-functions are injectable seams (`record_fn`/`transcribe_fn`), which is
-what the tests fake; `--wav` exists precisely so the loop above the
-microphone can be exercised and demoed without one. The committed
-fixture question: the round-trip WAV (~155 KB here) is **generated at
-test time and not committed** — generation is what `setup_all.sh`'s
-e2e lane already proves, and a committed WAV would only rot.
+**Honest limit — the mic is still not verified on human speech.** This PC
+has capture devices (`arecord -l`: webcam, PCH) and `arecord` records. What
+changed on 2026-12-17 is that the **real recording path itself** was exercised:
+`stt.record()` was driven against a real capture device and produced a valid
+5.00 s, 16 kHz, mono WAV (160044 bytes) from
+`ROBOT_STT_DEVICE=plughw:1,0`, which `stt.transcribe()` then read without
+error. That is further than the earlier "verified by file round trip", where the
+input was a generated WAV. What is **not** verified: a human speaking into the
+microphone. No human voice could be captured on this machine (an acoustic
+loopback from the speakers does not reach the mic here, and `snd-aloop` is not
+permitted), so `--voice` transcription quality on real speech, device defaults,
+and clip timing remain **unverified**.
+
+An attempt to close that gap surfaced a real defect worth knowing about: with
+nobody speaking, one of five captures produced the transcript
+`"I'm coming, I'm coming."` and `stt.is_usable()` accepted it. The blocklist in
+`stt.py` does not cover that hallucination, and an energy floor is the fix that
+the measured room-noise levels point at. Full evidence and proposed fix:
+`Docs/Hardware-Runbook.md` Section 3.4 and defect H-6. The confirm prompt still
+stands between a bad transcript and a drive, which is why it is a defect rather
+than an incident.
+
+What *is* verified live on this host: the full `--wav` path (piper WAV →
+transcript shown → confirm → Laya resolves → reply), the piper → whisper round
+trip as an automated test, and now the real-microphone record → transcribe path
+with no human speaking. The record/transcribe functions are injectable seams
+(`record_fn`/`transcribe_fn`), which is what the tests fake; `--wav` exists so
+the loop above the microphone can be exercised and demoed without one. The
+round-trip WAV (~155 KB here) is **generated at test time and not committed** —
+generation is what `setup_all.sh`'s e2e lane already proves, and a committed WAV
+would only rot.
+
+To close the remaining gap, a human with a microphone runs the five-step
+procedure in `Docs/Hardware-Runbook.md` Section 3.5: `arecord` a real sentence,
+check its RMS, transcribe it with `stt.py`, then run the full gated
+`./sim/ask.sh --voice` path and record the negative (silent) case too.
 
 ```bash
 python3 -m pytest sim/nav/test_audio.py -q
@@ -1288,23 +1317,88 @@ rendered frames, not against a flash-lit exposure.
 
 ## Taking this to the real robot
 
-The 0.45 m envelope is an **upper bound**, not the only rule. Two limits stack:
+This section used to describe the theory. It now describes the mechanism,
+because most of what a hardware run needs is an environment variable rather than
+a code edit - and each of those overrides has a test proving it reaches the
+behaviour. The full procedure, the measurements a hardware run must take, and
+the defects that block it are in
+[`Docs/Hardware-Runbook.md`](../Docs/Hardware-Runbook.md).
 
-1. **Top.** The camera tops out at 0.569 m and, at the scan pose, its top edge
-   only reaches about 1.3 deg above horizontal. Anything above ~0.45 m on a
-   surface is at risk of being cut off, so keep object tops under it.
-2. **Bottom.** At the scan pose the camera is pitched 18.5 deg down with a
-   39.7 deg vertical field of view, so the frame's bottom edge is 38 deg below
-   horizontal. An object sitting on a surface **lower than about 0.25 m** tends
-   to fall below the bottom of the frame at these standoffs, or be hidden by
-   the near edge of the table or couch.
+**Status, plainly: nothing here has run on a physical JetRover.** The
+`jetrover_humble_dev` container this repo drives is an x86_64 Gazebo
+simulation (`uname -m` is `x86_64`, there is no `/proc/device-tree/model` and
+no serial device for the controller board). `Docs/Technical-Report.md` Section X
+Table II keeps "Physical JetRover hardware run" at **Outstanding** until a run
+is actually executed; Runbook Section 6 is the procedure for it.
 
-So the usable band on a real surface is roughly **0.25 m to 0.45 m above the
-floor**. A table at 0.30 m with items 0.05 to 0.15 m tall lands inside it. If
-your real furniture is standard height (a dining table at 0.75 m), either raise
-the arm, stand further back, or drop the assumption and re-derive the waypoints
-with `geometry.py`. The maths is the same; only `CAM_HEIGHT` and
-`CAM_PITCH_DOWN` change.
+### The camera: topic, model, palette
+
+Three things differ between the sim and the HiWonder stack. Each has an
+override; unset, everything is the sim.
+
+| Knob | Env var | Sim value | Hardware value |
+|---|---|---|---|
+| RGB topic | `ROBOT_CAMERA_TOPIC` | `/depth_cam/depth_cam` | `/depth_cam/rgb/image_raw` |
+| depth topic | `ROBOT_DEPTH_TOPIC` | (none; the sim stream is rgb8) | `/depth_cam/depth/image_raw` |
+| camera model | `ROBOT_CAM_HEIGHT_M`, `ROBOT_CAM_PITCH_DOWN_DEG`, `ROBOT_CAM_FORWARD_M`, `ROBOT_CAM_WIDTH`, `ROBOT_CAM_HEIGHT_PX`, `ROBOT_CAM_HFOV_DEG` | 0.450 m, 18.5 deg, 0.256 m, 640, 400, 60 deg | measure them |
+| palette | `ROBOT_PALETTE` (JSON file) | built-in `detect.PALETTE` | a recalibration, if one is enough |
+
+```bash
+# What a hardware run actually looks like, on the robot:
+export ROBOT_CAMERA_TOPIC=/depth_cam/rgb/image_raw
+export ROBOT_DEPTH_TOPIC=/depth_cam/depth/image_raw
+export ROBOT_CAM_HEIGHT_M=0.450 ROBOT_CAM_PITCH_DOWN_DEG=18.5   # measure, do not copy
+python3 sim/nav/room_nav.py --topic-only
+# room_nav: camera topic /depth_cam/rgb/image_raw
+# room_nav: camera model overridden: height 0.450 m, pitch 18.5 deg down, ...
+```
+
+`room_nav.py` prints the topic and the model it is using at startup, so the log
+of a hardware run states what it actually read instead of what was intended.
+`snap.py --topic` and `gen_dataset.py --topic` default through the same
+`camera.py`, so pointing one at the real camera points all three.
+
+**The paragraph this section used to carry was wrong.** It said the topic name
+"appears in three places" and that pointing those at the real camera was
+enough; `room_nav.py`'s subscription was a bare literal with no override at all.
+That is fixed (`camera.py` is now the one owner) and pinned by
+`test_portability.py::test_room_nav_uses_camera_module_not_a_literal`.
+
+### The height envelope: an upper bound, and a lower heuristic
+
+`geometry.SCENE_MAX_HEIGHT = 0.450` is a real, camera-derived **upper bound**,
+now a named constant with a test asserting every waypoint target honours it.
+The camera tops out at 0.569 m and, at the scan pose, its top edge only reaches
+about 1.3 deg above horizontal, so anything above ~0.45 m on a surface is at
+risk of being cut off.
+
+The lower figure is **not** a hard band, and this section previously said it was
+("roughly 0.25 m to 0.45 m"). Two committed, verified targets sit below 0.25 m -
+the couch blanket at 0.240 m and the TV stand at 0.220 m - so the 0.25 m figure
+was wrong for the scene that produced it. It is an *occlusion* heuristic: a low
+object may fall below the frame or hide behind the near edge of a table or
+couch, and how low depends on the surface. There is deliberately no
+`SCENE_MIN_HEIGHT` constant; a test
+(`test_no_lower_bound_constant_because_the_scene_violates_it`) records why, so
+nobody can quietly add one the scene fails.
+
+Practical consequence for real furniture: a standard 0.75 m dining table is
+above this camera's whole usable band at the sim standoffs. Re-derive the
+waypoints with `geometry.py` or raise the arm. The override above changes the
+*model*, not the *standoff poses*, and both have to change together.
+
+### What still blocks a hardware run
+
+Recorded in Runbook Section 7 with fixes; summarised here so this section does
+not imply the stack is portable when it is not:
+
+* **`execute.sim_running()`** greps the literal `/depth_cam/depth_cam`, so the
+  topic override does not reach the preflight that gates every drive (H-1).
+* **`/odom` is the only pose source** - no seam, no alternative (H-4).
+* **The transport is `docker exec` into a container that does not exist on a
+  robot** (H-5). The failure is honest (`None` with a reason); the
+  publish-based replacement (`--topic-only` plus `/room_nav/request`) already
+  exists in the codebase.
 
 Practical differences from the sim:
 

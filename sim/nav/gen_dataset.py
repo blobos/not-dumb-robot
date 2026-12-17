@@ -54,6 +54,7 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+import camera  # noqa: E402   (topic names: sim vs HiWonder stack)
 
 # The standoff poses the waypoints already use, as (x, y, yaw_deg).
 # Each is the "good" viewpoint for one surface; the generator perturbs around
@@ -136,8 +137,9 @@ def sample_pose(surface, rng, spread=0.25):
     )
 
 
-def capture(out_path, topic='/depth_cam/depth_cam', settle=0.4):
+def capture(out_path, topic=None, settle=0.4):
     """One frame straight from the topic, saved as PNG."""
+    topic = topic or camera.rgb_topic()
     import cv2
     import numpy as np
     import rclpy
@@ -286,7 +288,11 @@ def _main(argv):
     ap.add_argument('--per-object', type=int, default=20,
                     help='frames per surface (4 surfaces -> 4x this)')
     ap.add_argument('--world', default='robot_world')
-    ap.add_argument('--topic', default='/depth_cam/depth_cam')
+    # camera.py owns the sim-vs-hardware name (see its docstring). The capture
+    # is only meaningful against the sim, because labels are projected from the
+    # world file via Gazebo teleports - but the flag still honours the same env
+    # var so a snapshot taken on the robot reads from the same knob.
+    ap.add_argument('--topic', default=camera.rgb_topic())
     ap.add_argument('--seed', type=int, default=0,
                     help='pose sampler seed; a different seed gives a '
                          'disjoint held-out set')
