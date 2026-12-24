@@ -85,11 +85,17 @@ def _fresh_state(resolved, executor, prior_state):
 
     ``executor`` is execute.run by default (resolved -> state|None) or any
     callable with that shape in tests. A non-executable or unsupported
-    intent never calls it and keeps the prior state.
+    intent never calls it and keeps the prior state. A grasp/drop run
+    writes no new scan file and returns ``{'grasp': ...}`` alone; fold it
+    onto ``prior_state`` so a follow-up ``drop`` still has ``labels``.
     """
     if resolved.get('unsupported') or resolved.get('intent') not in _EXECUTABLE:
         return prior_state, False
-    return executor(resolved), True
+    fresh = executor(resolved)
+    if (isinstance(fresh, dict) and set(fresh) == {'grasp'}
+            and isinstance(prior_state, dict)):
+        fresh = dict(prior_state, grasp=fresh['grasp'])
+    return fresh, True
 
 
 def _decide_next(resolved, fresh, executed):
@@ -136,6 +142,9 @@ def step(utterance, state=None, agent=None, executor=None):
     nxt = _decide_next(resolved, fresh, executed)
     if executed and fresh is None:
         fresh = None  # failure: never re-sell the prior state as fresh
+    reason = resolved.get('reason')
+    if reason is None and executed and fresh is None:
+        reason = getattr(executor, 'last_error', None)
     return dict(
         intent=resolved.get('intent'),
         args=resolved.get('args') or {},
@@ -144,7 +153,7 @@ def step(utterance, state=None, agent=None, executor=None):
         route=resolved.get('route'),
         command=resolved.get('command'),
         unsupported=bool(resolved.get('unsupported')),
-        reason=resolved.get('reason'),
+        reason=reason,
         candidates=resolved.get('candidates') or [],
         state=fresh,
         next=nxt,
@@ -246,15 +255,6 @@ def reply(result):
     and borrows no summary from an earlier turn.
     """
     state = result.get('state')
-    # Bare state text only: llm.py owns the single instruction prefix.
-    # The seen-only summary (no `missing` tail) is what gets worded; the
-    # caveat is appended deterministically below.
-    prompt = _seen_summary(state) or 'no state'
-    generated = _generate(prompt)
-    if generated:
-        missing = list((state or {}).get('missing') or [])
-        return _with_missing_caveat(generated, missing)
-
     if result.get('next') == 'error' or \
             (result.get('executed') and state is None):
         # A failed grasp/drop is an error too, but it must be reported as
@@ -299,14 +299,35 @@ def reply(result):
         return 'I tried to %s the %s but the grasp failed%s.' % (
             verb, target, detail)
 
+    if result.get('intent') == 'stop':
+        return 'Stopping.'
+    if result.get('intent') == 'chat':
+        return 'Hello - ready for a command.'
+
+    # Bare state text only: llm.py owns the single instruction prefix.
+    # The seen-only summary (no `missing` tail) is what gets worded; the
+    # caveat is appended deterministically below. Never hand 'no state'
+    # to Qwen when state is absent - let the clarification/template branch
+    # answer honestly.
+    seen = _seen_summary(state)
+    if seen:
+        generated = _generate(seen)
+        if generated:
+            missing = list((state or {}).get('missing') or [])
+            return _with_missing_caveat(generated, missing)
+
     summary = _summary_of(state)
     missing = list((state or {}).get('missing') or [])
     room = _room_of(state)
 
     if result.get('next') == 'ask_clarification':
-        labels = _labels_of(state) or \
-            [c.get('intent') for c in result.get('candidates') or []
-             if c.get('intent')]
+        # Only the state's own labels are objects. ``result['candidates']``
+        # holds *intent* names from the resolver (the whole eight-action
+        # distribution when the model abstains), so using it here worded
+        # "I found ask_clarification, chat, inspect ... in view" on a turn
+        # that never scanned anything. With no state the generic sentence
+        # below is the honest one.
+        labels = _labels_of(state)
         if labels and missing:
             return ('I found %s in %s, but %s was not seen though expected '
                     '- which one did you mean?' % (

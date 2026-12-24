@@ -197,6 +197,30 @@ def test_drop_executes_and_reports_release():
     assert 'dropped the cup' in loop.reply(result)
 
 
+def test_grasp_only_fresh_state_preserves_prior_labels_for_drop():
+    # execute.run() returns {'grasp': {...}} with no scan keys on g:/d:
+    # tokens; step() must fold that onto prior_state so the next turn's
+    # resolve() still receives candidate object labels for 'drop the cup'.
+    grasp_only = dict(grasp=dict(ok=True, method='attach', held='cup',
+                                 reason='', gripper=0.03))
+    r1 = loop.step('Pick up the cup', state=TABLE_STATE,
+                   agent=FakeAgent([confident('pickup', obj='cup')]),
+                   executor=FakeExecute(grasp_only))
+    assert r1['state']['labels'] == ['apple', 'cup']
+    assert r1['state']['grasp']['held'] == 'cup'
+    assert loop.reply(r1) == 'I picked up the cup (held by attach lock).'
+
+    drop_agent = FakeAgent([confident('drop', obj='cup')])
+    drop_exec = FakeExecute(dict(grasp=dict(ok=True, method='none',
+                                            held='cup', reason='',
+                                            gripper=1.57)))
+    r2 = loop.step('Drop the cup', state=r1['state'], agent=drop_agent,
+                   executor=drop_exec)
+    assert 'object' in drop_agent.calls[0]['questions']
+    assert r2['command'] == 'd:cup'
+    assert loop.reply(r2) == 'I dropped the cup.'
+
+
 # ------------------------------------------------------------------- failures
 
 def test_failed_step_reports_error_not_success():
@@ -399,4 +423,58 @@ def test_reply_caveat_mentions_every_missing_item_once(monkeypatch):
     assert ('but fork and plate was not seen though expected'
             in sentence)
     assert sentence.count('fork') == 1 and sentence.count('plate') == 1
+
+
+def test_prose_lane_never_masks_errors_grasp_stop_chat_or_empty_state(
+        monkeypatch):
+    import llm
+    monkeypatch.setenv('ROBOT_LLM', '1')
+    monkeypatch.setattr(llm, 'generate_sentence',
+                        lambda prompt: 'Nothing is seen.')
+
+    failed_grasp = dict(intent='pickup', args={'object': 'apple'},
+                        state=None, next='error', executed=True,
+                        reason='no slab-clear stance')
+    assert 'tried to pick up the apple' in loop.reply(failed_grasp)
+    assert 'no slab-clear stance' in loop.reply(failed_grasp)
+
+    ok_grasp = dict(intent='pickup', args={'object': 'cup'},
+                    state=dict(TABLE_STATE,
+                               grasp=dict(ok=True, held='cup',
+                                          method='attach')),
+                    next='done', executed=True)
+    assert loop.reply(ok_grasp) == 'I picked up the cup (held by attach lock).'
+
+    ok_drop = dict(intent='drop', args={'object': 'cup'},
+                   state=dict(TABLE_STATE,
+                              grasp=dict(ok=True, held='cup', method='none')),
+                   next='done', executed=True)
+    assert loop.reply(ok_drop) == 'I dropped the cup.'
+
+    assert loop.reply(dict(intent='stop', state=TABLE_STATE,
+                           next='done', executed=False)) == 'Stopping.'
+    assert 'Hello' in loop.reply(dict(intent='chat', state=None,
+                                      next='done', executed=False))
+    assert 'not sure' in loop.reply(dict(intent='ask_clarification',
+                                         state=None, next='ask_clarification',
+                                         executed=False))
+
+
+def test_clarification_never_words_intent_candidates_as_seen_objects():
+    # Measured on the real resolver: "what is cooking?" abstains to
+    # ask_clarification with all eight intents in ``candidates``. Wording
+    # those as objects produced "I found ask_clarification, chat, inspect,
+    # report, stop, drop, navigate and pickup in view" on a turn that never
+    # scanned anything. Candidates are intents; only state labels are objects.
+    result = dict(
+        intent='ask_clarification', args={}, state=None,
+        next='ask_clarification', executed=False,
+        candidates=[dict(intent=n, probability=p) for n, p in
+                    (('ask_clarification', 0.4769), ('chat', 0.3489),
+                     ('inspect', 0.0781), ('report', 0.0458))])
+    sentence = loop.reply(result)
+    assert sentence == ('I am not sure what you meant - '
+                        'could you say that again?')
+    assert 'ask_clarification' not in sentence and 'inspect' not in sentence
+
 
