@@ -85,7 +85,7 @@ run_checked "action table" "pickup" "$PY" "$HERE/nav/actions.py"
 banner "2/8 — Ad-hoc Camera Snapshot, Palette Discovery, Custom Labels & YOLO Gate"
 expect_box \
   "Press Enter to snap a live camera frame without moving the robot." \
-  "Saves PNG + annotated boxes (/tmp/demo_snap_box.png) + state JSON; custom colour JSON merges cleanly; untrained YOLO backend refuses loudly instead of faking an empty room."
+  "Saves PNG + annotated boxes + state JSON (paths are inside the container; the capture is copied back to sim/captures/); custom colour JSON merges cleanly; untrained YOLO backend refuses loudly instead of faking an empty room."
 pause_step
 
 echo '{"lemon": [240, 240, 60]}' > /tmp/demo_extra_labels.json

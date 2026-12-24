@@ -40,6 +40,10 @@ stop turns, a six-turn REPL that exercises pickup and drop, and a Piper →
 Whisper round trip. The live-microphone stage only runs interactively; it is
 skipped under `--verify`, since it needs a person speaking.
 
+`Docs/Demo-Walkthrough.md` is the presenter's script for that demo: what to say
+at each stage, the output to expect, verified example sentences for free-form
+questions, and the failures worth knowing about.
+
 **If you see no window**, the launch probably worked. GNOME opens windows from
 background processes behind everything else. `run.sh` raises it for you. If it
 is still hidden, run `python3 sim/raise_window.py`, or pick "Gazebo" from the

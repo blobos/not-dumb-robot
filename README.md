@@ -18,6 +18,9 @@ For a guided tour of every lane (or a non-interactive self-check), with the sim 
 ./sim/demo.sh --verify   # asserts every stage, no pauses
 ```
 
+`Docs/Demo-Walkthrough.md` is the presenter script: prerequisites, what each
+stage proves, the expected output, and what to say when something refuses.
+
 `sim/setup_all.sh` builds the venvs. The first run downloads the Laya checkpoint (about 1.6 GB) into the Hugging Face cache.
 
 ## The proposal, and what happened to it
@@ -48,7 +51,7 @@ The proposal walks through three scenarios. Here is where each one actually land
 
 ```bash
 .venv/bin/python -m pytest sim/nav -q --ignore=sim/nav/test_room_nav_stdin.py
-# 290 passed, 7 skipped
+# 291 passed, 7 skipped
 ```
 
 The ignored file needs `rclpy` inside the container.
@@ -84,6 +87,7 @@ The full list, with evidence, is in `Docs/Hardware-Runbook.md` Section 7.
 | Path | What it is |
 |---|---|
 | `sim/README.md` | Scene, waypoints, vision, grasp, every measured limit |
+| `Docs/Demo-Walkthrough.md` | Presenter script: setup, the 8 demo stages, expected output, troubleshooting |
 | `Docs/Proposal.md` | The original plan |
 | `Docs/Technical-Report.md` | Every measurement, defect and rejected idea |
 | `Docs/Hardware-Runbook.md` | Sim-only assumptions, stop procedure, hardware procedure |
