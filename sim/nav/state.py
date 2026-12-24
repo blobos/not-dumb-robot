@@ -67,7 +67,16 @@ def build(frame, room=None, detections=None, min_confidence=0.0,
     result also reports ``missing``: expected objects nothing was found for.
     Missing is a prompt to look closer or change viewpoint, not a claim of
     absence.
+
+    ``expect`` is counted per *object*, not per verification window. A
+    waypoint may repeat a name for several windows of one object
+    (``living_tv`` lists ``tv`` three times for the screen's top, left and
+    right), and counting those as three expected objects made a scan that
+    verified every window report its own TV as missing twice
+    ("tv (2 of 3 not seen)"). Verification keeps the per-window list; the
+    state is about what is present, so each name counts once.
     """
+    expect = list(dict.fromkeys(expect)) if expect else None
     h, w = frame.shape[:2]
     dets = detector.detect(frame, backend=backend, palette=palette,
                            weights=weights, device=device) \

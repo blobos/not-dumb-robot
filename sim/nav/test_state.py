@@ -288,6 +288,16 @@ class TestMissingObjects(unittest.TestCase):
         json.dumps(st)
         self.assertIn('zzz', st['missing'])
 
+    def test_repeated_window_names_are_counted_once(self):
+        # living_tv's expect repeats 'tv' for three windows of one screen.
+        # Counting those as three expected objects made the live scan report
+        # 'tv (2 of 3 not seen)' for the TV it had just listed, on the same
+        # run whose verification said 4/4 windows.
+        st = state.build(_load('nav_scan_living_tv.png'), room='living',
+                         expect=['tv', 'stand', 'tv', 'tv'])
+        self.assertEqual(st['expected'], ['stand', 'tv'])
+        self.assertNotIn('2 of 3', ' '.join(st['missing']))
+
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)
