@@ -87,6 +87,14 @@ MODEL_NAMES = {
     'blanket': 'couch_blanket',
 }
 
+# Collision-free room standoffs (from waypoints.py) for opening the gripper
+# in free space on drop(), keeping clear of table slabs and chair backrests.
+_DROP_SAFE_POSE = {
+    'table_': (-3.37, 0.0, 180.0),
+    'console_': (0.61, 0.83, 90.0),
+    'couch_': (4.52, -0.12, -90.0),
+}
+
 # Dining-table slab (SDF: centre (-4.6,0,0.26), size 0.9 x 1.2 x 0.04).
 TABLE = dict(cx=-4.6, cy=0.0, hx=0.45, hy=0.60, top=0.28)
 ROBOT_HALF = 0.20      # base half-extent for slab-clearance tests (approx.)
@@ -287,6 +295,14 @@ def drop(label, robot=None, objects=None):
     before = (objects.get(model) or objects.get(label)) if model else None
     if model:
         robot.detach(model)
+    held_pose = _fresh_pose(objects, model, label) if model else before
+    # Open in collision-free room space (mirroring grasp()'s free-space
+    # close): at the table stance the opening sweep contacts the slab/chair.
+    if model:
+        for prefix, safe in _DROP_SAFE_POSE.items():
+            if model.startswith(prefix):
+                robot.teleport(*safe)
+                break
     grip = open_gripper(robot)
     tries = 1
     while (grip is None or abs(grip - OPEN) > 0.25) and tries < 3:
@@ -296,7 +312,6 @@ def drop(label, robot=None, objects=None):
     opened = grip is not None and abs(grip - OPEN) <= 0.25
     # Release check: detach + open, then move the arm - a still-attached
     # object would be carried (pose changes); a released one stays put.
-    held_pose = _fresh_pose(objects, model, label) if model else before
     try:
         _move_arm(robot, LOOK_DOWN)
     except Exception:

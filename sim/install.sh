@@ -15,6 +15,7 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 docker cp "$HERE/worlds/home_3areas.sdf" "$CONTAINER:$PKG/worlds/home_3areas.sdf"
 docker cp "$HERE/launch/home_3areas.launch.py" \
   "$CONTAINER:$PKG/launch/home_3areas.launch.py"
+docker exec "$CONTAINER" rm -rf "$PKG/nav"
 docker exec "$CONTAINER" mkdir -p "$PKG/nav"
 docker cp "$HERE/nav/." "$CONTAINER:$PKG/nav/"
 

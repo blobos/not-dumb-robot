@@ -11,6 +11,13 @@ Everything runs in Gazebo. No run on a physical robot is recorded here.
 ./sim/ask.sh "what's on the table"  # terminal 2: the whole loop
 ```
 
+For a guided tour of every lane (or a non-interactive self-check), with the sim already up:
+
+```bash
+./sim/demo.sh            # pauses at each of the 8 stages for human input
+./sim/demo.sh --verify   # asserts every stage, no pauses
+```
+
 `sim/setup_all.sh` builds the venvs. The first run downloads the Laya checkpoint (about 1.6 GB) into the Hugging Face cache.
 
 ## The proposal, and what happened to it
@@ -41,7 +48,7 @@ The proposal walks through three scenarios. Here is where each one actually land
 
 ```bash
 .venv/bin/python -m pytest sim/nav -q --ignore=sim/nav/test_room_nav_stdin.py
-# 287 passed, 7 skipped
+# 290 passed, 7 skipped
 ```
 
 The ignored file needs `rclpy` inside the container.
@@ -56,6 +63,7 @@ The ignored file needs `rclpy` inside the container.
 | Grasp a cup | Verified attach |
 | Write state beside each frame | One JSON per scan, overwritten, no history |
 | Text to speech | WAV round trip exact |
+| Full demo, `./sim/demo.sh --verify` | 8 stages, 18 live assertions passed (2026-12-24) |
 
 Three things about the accuracy figure. A third retune of the action descriptions was attempted on 2026-12-17, measured, and rejected, because random English words scored as well as the rewrite did. The remaining misses split into 22 vocabulary gaps where the model abstains, 12 genuine ambiguities, 13 where another description stole the utterance, and 3 where the margin gate overrode a correct top answer. Descriptions cannot fix abstentions, so the ceiling for this encoder sits at 73.4%. A better encoder, a state-conditioned call, or a second disagreeing signal is where the next gain has to come from.
 

@@ -28,6 +28,18 @@ That is all you need. `run.sh` installs the scene into the container, launches
 it, raises the Gazebo window and points the GUI camera at the robot, so the
 robot is in frame as soon as the world loads.
 
+### One-command demo
+
+With the sim already up, `./sim/demo.sh` walks every lane in eight stages and
+pauses for human input at each one; `./sim/demo.sh --verify` runs the same
+stages without pauses and asserts each expected output, exiting non-zero on the
+first miss. The stages cover preflight and camera geometry, an ad-hoc snapshot
+with custom palette labels (plus the honest YOLO "unavailable" gate), flash,
+waypoint navigation and scans, the closed loop's clarification/chat/inspect/
+stop turns, a six-turn REPL that exercises pickup and drop, and a Piper →
+Whisper round trip. The live-microphone stage only runs interactively; it is
+skipped under `--verify`, since it needs a person speaking.
+
 **If you see no window**, the launch probably worked. GNOME opens windows from
 background processes behind everything else. `run.sh` raises it for you. If it
 is still hidden, run `python3 sim/raise_window.py`, or pick "Gazebo" from the
