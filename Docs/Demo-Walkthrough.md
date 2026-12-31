@@ -229,9 +229,20 @@ template.
 
 ### Stage 6 of 8 — Multi-turn REPL, pickup and drop
 
-**Shows:** state carried across turns, an honest refusal, a verified pick, and a
-verified drop. The script runs this session with `ROBOT_LLM=0` so the template
-prose is visible.
+**Shows:** state carried across turns and two honest refusals. The script runs
+this session with `ROBOT_LLM=0` so the template prose is visible.
+
+> **Honesty note (chair exclusion).** The grasp stance solver is now
+> furniture-aware: `required_stance` asks `scene.furniture_blockers` whether
+> the base footprint would overlap any static furniture (table, both chairs,
+> couch, TV stand, console, wall ring). The cup at `(-4.62, 0.42)` can only be
+> reached from a stance inside `chair_a` (the old `(-4.62, 0.9, -90.0)` was a
+> complete footprint overlap with the seat), so the pickup is **refused**, not
+> performed. Before this fix the pendant picked the cup up while the base was
+> teleported inside the chair. The verified-pick turn is the console mug at
+> the base stop (clear stance `(0.85, 1.3, 90.0)`), not the kitchen cup.
+> `sim/demo.sh` and the section below say so plainly rather than claiming a
+> pass the executor cannot honestly give.
 
 ```
 you> go to the kitchen
@@ -242,24 +253,31 @@ you> pick up the cup
 you> drop the cup
 ```
 
-The replies from the verified run:
+The replies this script now produces (re-derived from the stance solver and
+`loop.reply()`; the positions carry the live float noise of the pose topic, so
+the exact decimals vary run to run):
 
 ```
 I found plate, fork and apple in the kitchen - which one did you mean?
 In the kitchen: centre (cup or fork or plate), left (cup or fork or plate), centre apple, right (cup or fork or plate).
-I tried to pick up the apple but the grasp failed (grasp failed: no slab-clear stance reaches apple at (-4.62, -0.14, 0.3249999991180088)).
+I tried to pick up the apple but the grasp failed (grasp failed: no furniture-clear stance reaches apple at (-4.62, -0.14, 0.3249999991180088) (blocked by dining_table, chair_b)).
 I found fork, plate and apple in the kitchen - which one did you mean?
-I picked up the cup (held by attach lock).
+I tried to pick up the cup but the grasp failed (grasp failed: no furniture-clear stance reaches cup at (-4.62, 0.42, 0.3199999991180088) (blocked by chair_a, dining_table)).
 I dropped the cup.
 ```
 
 **Say:** "The kitchen has several things in view, so the follow-up rule names
 them instead of guessing — that fires more often than the proposal assumed,
-because the grey cup, fork and plate are one family to the colour detector. The
-apple is mid-table: no stance keeps the base clear of the slab, so the executor
-refuses and says why. The cup is reachable; the grasp is verified by an attach
-lock, and the reply says 'attach lock', not 'friction'. Drop opens the gripper
-in free space and verifies the object stayed put."
+because the grey cup, fork and plate are one family to the colour detector. Two
+of the four kitchen items are refused, and the refusal names the blocker. The
+apple is mid-table: `chair_b` and the table slab leave no clear stance. The cup
+is no longer reachable either: the only stances that reach it sit inside
+`chair_a`, and the executor will not teleport the base into a chair — the old
+behaviour put the robot inside the seat while claiming a verified pick. The
+grasp that does verify is the console mug at the base stop, held by an attach
+lock and reported as 'attach lock', not 'friction'. The drop turn still runs
+after the refused pickup: nothing was held, the gripper opens in free space,
+and the reply reports the cup stayed put."
 
 After the REPL, `demo.sh` re-syncs the Gazebo pose to `/odom`. Grasping
 teleports the base without turning the wheels, so without the resync a following
@@ -367,7 +385,7 @@ Three rules keep a live demo out of trouble:
 | No voice, only text | no audio sink or venv | `--speak` fails soft by design; the printed reply is the answer |
 | Whisper hears the wrong thing | mic device/level | `arecord -l`, set `ROBOT_STT_DEVICE`, re-run; the transcript is shown and gated, so nothing wrong executes |
 | Verification says 4/4 but the state says a thing is not seen | discovery is unsupervised and missed it | do not claim discovery found it; the state is prompting a closer look, and the report explains the split |
-| Apple grasp refused | by design: no slab-clear stance | show the cup instead; the refusal names the stance and the object pose |
+| Apple or cup grasp refused | by design: no furniture-clear stance (the chairs and the table leave no free footprint) | the refusal names the blocker (`(blocked by chair_a, dining_table)`), never a teleport into furniture; the verified pick is the console mug at the base stop |
 
 ## Reset between rehearsals
 

@@ -1290,13 +1290,36 @@ Measured hardware facts (live probes in the container):
   a failed grasp is `ok=False` with a reason — never a silent no-op,
   and `loop.reply` says so.
 * Stance is computed per object (`required_stance`): palm ≈0.31 m ahead
-  of the base, base kept clear of the table slab. Mid-table objects
-  (the apple sits 0.46 m from either long edge — beyond this arm's
-  reach from any slab-clear stance) fail loudly with no stance, rather
-  than teleporting through furniture.
+  of the base, base kept clear of the **whole static scene**, not just the
+  table slab. `scene.furniture_blockers(x, y, ROBOT_HALF)` tests the base
+  footprint against every `scene.FURNITURE` entry transcribed from
+  `home_3areas.sdf` — the dining-table slab, `chair_a` and `chair_b`, the
+  couch, the TV stand, the console, the station/crate/stool and the wall
+  ring — and `required_stance` returns the first candidate with no overlap.
+  Nothing is pasted into `grasp.py`: the furniture lives in `scene.py`, and
+  `test_state.py` fails when the two drift apart.
+* **Why this matters (the chair bug).** The old solver only tested the table
+  slab, so `required_stance((-4.62, 0.42, 0.32))` returned
+  `(-4.62, 0.9, -90.0)`. That point is `chair_a`'s own centre; the base
+  footprint (half-extent 0.20) is x -4.82..-4.42, y 0.70..1.10 against the
+  seat AABB x -4.80..-4.40, y 0.70..1.10 — total overlap. `robot.teleport`
+  ignores physics and the chair is `<static>`, so the robot simply sat inside
+  it while the grasp reported success. Same story for the fork at
+  `(-4.62, -0.9, 90.0)` inside `chair_b`.
+* The cup and fork are therefore **refused now, honestly**: no candidate
+  stance (5 yaws × distances 0.44–0.50 m) is furniture-clear, so
+  `required_stance` returns `None` and `grasp()` fails with
+  `no furniture-clear stance reaches cup at (...) (blocked by chair_a,
+  dining_table)` — the blocker is named, and the base is never teleported
+  through furniture. Mid-table objects (the apple) fail the same way, blocked
+  by the slab and `chair_b`. Reachable today: the console mug/toolbox
+  (`(0.85, 1.3, 90.0)` / `(0.38, 1.3, 90.0)`), the couch items, the TV and the
+  stand.
 
-Live verification (fresh headless instance, cup — the apple has no
-slab-clear stance, see above):
+Live verification of the grasp *sequencer* (fresh headless instance, cup —
+**measured before** the chair exclusion, when a chair-overlapping stance was
+still returned; the sequence below is the one the code runs today, but the
+stance is now refused):
 
 ```bash
 # in the container, sim up (./sim/run.sh gui:=false)

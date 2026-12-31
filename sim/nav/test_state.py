@@ -13,6 +13,7 @@ neither failure is loud:
   of inventing a confident single label.
 """
 
+import math
 import os
 import sys
 import unittest
@@ -72,6 +73,60 @@ class TestSceneTable(unittest.TestCase):
                 for got, want in zip(scene.OBJECTS[name]['centre'],
                                      poses[model][:3]):
                     self.assertAlmostEqual(got, want, places=3)
+
+    def test_furniture_matches_the_world_file(self):
+        """scene.FURNITURE must track the SDF's static furniture poses.
+
+        grasp.required_stance asks scene.furniture_blockers for every
+        candidate, so a chair that moves in the world file and not here would
+        let a stance be chosen inside it again - the ``pick up the cup`` bug.
+        """
+        world = os.path.join(HERE, '..', 'worlds', 'home_3areas.sdf')
+        if not os.path.exists(world):
+            raise unittest.SkipTest('world file not copied into the package')
+        import re
+        import xml.etree.ElementTree as ET
+        with open(world) as f:
+            text = re.sub(r'<!--.*?-->', '', f.read(), flags=re.S)
+        root = ET.fromstring(text)
+        models = {m.get('name'): m
+                  for m in root.find('world').findall('model')}
+        # model name in the SDF for each scene.FURNITURE key, and the pose
+        # components that matter (x, y, yaw).
+        pairs = {'dining_table': 'dining_table', 'chair_a': 'chair_a',
+                 'chair_b': 'chair_b', 'couch': 'couch',
+                 'tv_stand': 'tv_stand', 'base_console': 'base_console',
+                 'base_station': 'base_station',
+                 'storage_crate': 'storage_crate',
+                 'base_stool': 'base_stool'}
+        for key, model in pairs.items():
+            with self.subTest(key=key):
+                self.assertIn(model, models, 'no %s in the world' % model)
+                pose = models[model].find('pose')
+                self.assertIsNotNone(pose, '%s has no pose' % model)
+                vals = [float(v) for v in pose.text.split()]
+                got = scene.FURNITURE[key]
+                self.assertAlmostEqual(got['centre'][0], vals[0], places=3)
+                self.assertAlmostEqual(got['centre'][1], vals[1], places=3)
+                # scene.py stores yaw in degrees; the SDF pose is radians.
+                self.assertAlmostEqual(got['yaw'], math.degrees(vals[5]),
+                                       places=1)
+
+    def test_furniture_footprints_match_the_collision_boxes(self):
+        """The chair seat AABB the stance solver tests is the SDF's own box."""
+        # home_3areas.sdf chair_a: pose -4.6 0.9 0 0 0 -1.5708, seat box
+        # 0.4 x 0.4 at local z 0.18. Rotated, its AABB is
+        # x -4.80..-4.40, y 0.70..1.10.
+        xmin, ymin, xmax, ymax = scene.footprint('chair_a')[0]
+        self.assertAlmostEqual(xmin, -4.80, places=2)
+        self.assertAlmostEqual(xmax, -4.40, places=2)
+        self.assertAlmostEqual(ymin, 0.70, places=2)
+        self.assertAlmostEqual(ymax, 1.10, places=2)
+        # chair_b is the mirror image at y -0.9.
+        xmin, ymin, xmax, ymax = scene.footprint('chair_b')[0]
+        self.assertAlmostEqual(xmin, -4.80, places=2)
+        self.assertAlmostEqual(ymin, -1.10, places=2)
+        self.assertAlmostEqual(ymax, -0.70, places=2)
 
     def test_every_palette_object_has_geometry(self):
         # A palette entry with no box can never be labelled, so it would train

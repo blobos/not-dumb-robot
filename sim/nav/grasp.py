@@ -31,9 +31,14 @@ Measured facts (live probes, 2026-12-16):
 
 ``model_name()`` maps Laya labels (``apple``) to Gazebo models
 (``table_apple``) explicitly. ``required_stance()`` places the base so the
-palm reaches the object without interpenetrating the table slab (probes:
-wedging under the slab collapsed physics to ~0.01x); no clean stance =
-loud failure, never a quiet teleport through furniture.
+palm reaches the object without interpenetrating *any* static furniture -
+the table slab, both chairs, the couch, the console, and the wall ring
+(probes: wedging under the slab collapsed physics to ~0.01x; and a stance
+inside ``chair_a`` is a teleport that then sits there, because the chair is
+static and a teleport ignores physics). ``scene.py`` is the source of truth
+for those footprints - nothing is pasted here. No clean stance = loud
+failure that names the blocker (e.g. ``chair_a``), never a quiet teleport
+through furniture.
 
 No ROS at import time: all ROS goes through the ``robot`` adapter
 (``RoomNavGripper``, or a fake in tests), like ``resolve``/``loop``.
@@ -47,10 +52,12 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
+import scene  # sibling module: the furniture ground truth for stance legality
+
 __all__ = [
     'open_gripper', 'close_gripper', 'grasp', 'drop', 'model_name',
-    'required_stance', 'RoomNavGripper', 'GRASP_POSE', 'LOOK_DOWN',
-    'OPEN', 'CLOSED',
+    'required_stance', 'stance_blockers', 'RoomNavGripper',
+    'GRASP_POSE', 'LOOK_DOWN', 'OPEN', 'CLOSED',
 ]
 
 OPEN = 1.57
@@ -95,9 +102,11 @@ _DROP_SAFE_POSE = {
     'couch_': (4.52, -0.12, -90.0),
 }
 
-# Dining-table slab (SDF: centre (-4.6,0,0.26), size 0.9 x 1.2 x 0.04).
-TABLE = dict(cx=-4.6, cy=0.0, hx=0.45, hy=0.60, top=0.28)
-ROBOT_HALF = 0.20      # base half-extent for slab-clearance tests (approx.)
+# Base half-extent: the square footprint every stance is tested as. The
+# furniture it is tested against lives in scene.py (FURNITURE, transcribed
+# from home_3areas.sdf) - a pasted copy here is what let a stance land inside
+# chair_a without anything noticing.
+ROBOT_HALF = 0.20
 
 
 def model_name(label):
@@ -123,47 +132,82 @@ def _result(ok, method='none', reason='', gripper=None, held=None,
                 offset=offset)
 
 
-def required_stance(obj_pose, yaw_deg=-90.0):
-    """Base pose (x, y, yaw_deg) putting the palm over *obj_pose*, or None.
+def _candidates(obj_pose, yaw_deg):
+    """Candidate base poses (x, y, yaw_deg): preferred side first, near first.
 
-    Measured (probes): at the grasp pose the closed fingertips sit
-    ~0.37 m ahead of base_footprint and ~0.05 m below gripper_link, so the
-    base must stand ~0.37 m back from the object along the facing axis -
-    which, for the near-edge table items, also keeps the base footprint
-    (half-extent ``ROBOT_HALF``) entirely off the slab (x -5.05..-4.15,
-    y -0.60..0.60). Candidates face the object from the preferred side
-    first, then the others, nearest stance first. ``None`` = no clean
-    stance exists (e.g. a mid-table object the arm cannot otherwise reach).
+    Measured (probes): at the grasp pose the closed fingertips sit ~0.37 m
+    ahead of base_footprint and ~0.05 m below gripper_link, so the base
+    stands ~0.37 m back from the object along its facing axis. The
+    distances run far-to-near-first (0.48, 0.46, 0.44, 0.50): at 0.37-0.42
+    m the splayed open fingertips contact the object/table and the close
+    stalls at r~1.5 (goal accepted, motion blocked - verified live:
+    teleporting away let the pending close complete instantly). 0.48 m
+    keeps the tips clear so the close completes; friction then rarely
+    engages (fingertips ride above tabletop objects at LOOK_DOWN), which is
+    exactly why the attach lock below exists.
     """
     ox, oy = obj_pose[0], obj_pose[1]
     yaws = []
     for yaw in (yaw_deg, 0.0, 90.0, 180.0, -90.0):
         if yaw not in yaws:
             yaws.append(yaw)
+    out = []
     for yaw in yaws:
         r = math.radians(yaw)
-        # Farther first (measured): at 0.37-0.42 m the splayed open
-        # fingertips contact the object/table and the close stalls at
-        # r~1.5 (goal accepted, motion blocked - verified live:
-        # teleporting away let the pending close complete instantly).
-        # 0.48 m keeps the tips clear so the close completes; friction
-        # then rarely engages (fingertips ride above tabletop objects at
-        # LOOK_DOWN), which is exactly why the attach lock below exists.
         for dist in (0.48, 0.46, 0.44, 0.50):
-            bx = ox - dist * math.cos(r)
-            by = oy - dist * math.sin(r)
-            if _clears_table(bx, by):
-                return (round(bx, 3), round(by, 3), yaw)
-    return None
+            out.append((round(ox - dist * math.cos(r), 3),
+                        round(oy - dist * math.sin(r), 3), yaw))
+    return out
 
 
-def _clears_table(bx, by):
-    """True when a base footprint at (bx,by) stays off the table slab."""
-    if abs(bx - TABLE['cx']) > TABLE['hx'] + ROBOT_HALF:
-        return True
-    if abs(by - TABLE['cy']) > TABLE['hy'] + ROBOT_HALF:
-        return True
-    return False
+def _stance(obj_pose, yaw_deg=-90.0):
+    """(stance_or_None, blockers): the first legal candidate and what failed.
+
+    ``blockers`` collects every furniture name any candidate overlapped, so
+    a refusal can name the chair that stood in the way instead of only
+    saying that no stance was found.
+    """
+    blocked = []
+    for bx, by, yaw in _candidates(obj_pose, yaw_deg):
+        hits = scene.furniture_blockers(bx, by, ROBOT_HALF)
+        if not hits:
+            return (bx, by, yaw), []
+        for name in hits:
+            if name not in blocked:
+                blocked.append(name)
+    return None, blocked
+
+
+def required_stance(obj_pose, yaw_deg=-90.0):
+    """Base pose (x, y, yaw_deg) putting the palm over *obj_pose*, or None.
+
+    The legality test is the base footprint (half-extent ``ROBOT_HALF``)
+    against the static scene: ``scene.furniture_blockers`` tests every
+    furniture footprint transcribed in ``scene.py`` - the table slab, both
+    chairs, the couch, the TV stand, the console, the stool and the wall
+    ring - so no stance is ever chosen inside a chair. That was the
+    ``pick up the cup`` bug: ``(-4.62, 0.9)`` is ``chair_a``'s own centre,
+    the footprint overlapped the seat completely, and because the chair is
+    static and ``robot.teleport`` ignores physics the robot simply stayed
+    inside it.
+
+    Candidates face the object from the preferred side first, then the
+    others, nearest stance first. ``None`` = no clean stance exists (a
+    mid-table object the arm cannot reach, or an object whose only reach
+    stances are all inside furniture - e.g. the cup and fork, which sit
+    behind the two chairs).
+    """
+    return _stance(obj_pose, yaw_deg)[0]
+
+
+def stance_blockers(obj_pose, yaw_deg=-90.0):
+    """Furniture names that blocked every candidate stance ([] when clear).
+
+    For an honest refusal: ``grasp()`` reports ``'no furniture-clear stance
+    reaches %s at %s (blocked by %s)'`` so the reason names the chair, not
+    just the object.
+    """
+    return _stance(obj_pose, yaw_deg)[1]
 
 
 def open_gripper(robot):
@@ -205,11 +249,13 @@ def grasp(label, robot=None, objects=None):
         return _result(False, reason='gripper did not open (r_joint=%s)'
                        % (grip,), gripper=grip)
 
-    stance = required_stance(pose)
+    stance, blocked = _stance(pose)
     if stance is None:
         return _result(False,
-                       reason='no slab-clear stance reaches %s at %s'
-                              % (label, pose), gripper=grip)
+                       reason='no furniture-clear stance reaches %s at %s%s'
+                              % (label, pose,
+                                 (' (blocked by %s)' % ', '.join(blocked))
+                                 if blocked else ''), gripper=grip)
     # Raise to LOOK_DOWN *before* teleporting: probes showed teleporting
     # with the arm in its folded spawn pose, then moving it beside the
     # table, can wedge the physics engine (sim clock collapses); moving

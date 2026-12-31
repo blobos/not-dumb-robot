@@ -254,8 +254,8 @@ fi
 banner "6/8 — Multi-Turn REPL: Navigate, Report (Template Fallback), Pickup & Drop"
 if [ "$AUTO" -eq 0 ]; then
   expect_box \
-    "Press Enter to run the scripted 6-turn REPL showcase (navigate -> report -> apple pickup refusal -> re-scan -> cup pickup -> cup drop), then optionally try your own REPL sentences." \
-    "Turn 1 navigates to kitchen; Turn 2 reports state without moving; Turn 3 honestly refuses mid-table apple (no slab-clear stance); Turn 4 re-scans kitchen; Turn 5 picks up cup (held by attach lock); Turn 6 drops cup."
+    "Press Enter to run the scripted 6-turn REPL showcase (navigate -> report -> apple pickup refusal -> re-scan -> cup pickup refusal -> cup drop), then optionally try your own REPL sentences." \
+    "Turn 1 navigates to kitchen; Turn 2 reports state without moving; Turn 3 honestly refuses the apple (no furniture-clear stance: mid-table and chair_b is in the way); Turn 4 re-scans kitchen; Turn 5 honestly refuses the cup too - every stance that reaches it is inside chair_a, so the base is never teleported into the chair; Turn 6 drops the cup (nothing held, the gripper opens in free space)."
   pause_step
 fi
 
@@ -278,8 +278,10 @@ printf '%s\n' "$REPL_OUT"
 
 if [ "$AUTO" -eq 1 ]; then
   check_contains "$REPL_OUT" "kitchen" "REPL navigate + report"
-  check_contains "$REPL_OUT" "tried to pick up the apple but the grasp failed" "honest mid-table grasp refusal"
-  check_contains "$REPL_OUT" "I picked up the cup (held by attach lock)." "verified cup pickup"
+  check_contains "$REPL_OUT" "tried to pick up the apple but the grasp failed" "honest chair-blocked grasp refusal (apple)"
+  check_contains "$REPL_OUT" "no furniture-clear stance reaches apple" "refusal names the furniture-clear stance rule"
+  check_contains "$REPL_OUT" "no furniture-clear stance reaches cup" "honest chair-blocked grasp refusal (cup)"
+  check_contains "$REPL_OUT" "chair_a" "refusal names chair_a as the blocker"
   check_contains "$REPL_OUT" "I dropped the cup." "verified cup drop"
 fi
 
