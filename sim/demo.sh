@@ -5,6 +5,13 @@
 #   ./sim/demo.sh --verify   # non-interactive live self-check (asserts every lane)
 #
 # Requires the Gazebo sim up first:  ./sim/run.sh   (or ./sim/run.sh gui:=false)
+#
+# At each stage's prompt, guided mode only:
+#   [Enter]  run the stage
+#   s        skip the stage body and carry on (prints [SKIP] n/8 - <title>)
+#   q        quit the demo now (same as Ctrl-C there, without the signal noise)
+# Ctrl-C in the step-6 REPL quits the REPL only, and the demo carries on.
+# --verify never prompts and never skips: every stage runs and asserts.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -20,13 +27,28 @@ case "${1:-}" in
   -h|--help)
     echo "usage: $0 [--verify]"
     echo "  (no args)   guided interactive walkthrough with human-input prompts"
+    echo "              at each prompt: [Enter] runs the stage, [s] skips it,"
+    echo "              [q] or Ctrl-C stops the demo"
     echo "  --verify    automated end-to-end live check of all functions"
+    echo "              (no prompts, no skips: every stage runs and asserts)"
     exit 0
     ;;
   *) echo "unknown option: $1 (use --help)" >&2; exit 2 ;;
 esac
 
+# Guided-mode state: SKIP is set by pause_step per stage; SKIPPED lists the
+# stages a presenter skipped, for the closing summary. Empty in --verify.
+SKIP=0
+SKIPPED=()
+STAGE=""
+# 1 while a child that owns the terminal (the REPL, the stage-4 tools, the
+# guided voice prompt) is running: Ctrl-C then belongs to that child, not to
+# this shell. Measured: bash runs this trap when the child is signalled, so the
+# handler has to say "carry on" rather than exit, or the demo dies anyway.
+CHILD_RUNNING=0
+
 banner() {
+  STAGE="$1"          # "4/8 — Waypoint Navigation ..."; the [SKIP] line names it
   printf '\n========================================================================\n'
   printf 'STEP %s\n' "$1"
   printf '========================================================================\n'
@@ -37,10 +59,65 @@ expect_box() {
   printf '  EXPECTED OUTCOME : %s\n\n' "$2"
 }
 
+# Guided mode only: [Enter] runs the stage, 's' skips its body, 'q' quits the
+# demo. Sets SKIP, which every stage checks before doing any work, and prints
+# an unmissable [SKIP] line in place of the stage's output. --verify (AUTO=1)
+# never reaches the prompt, so it always runs every stage.
 pause_step() {
+  local key
+  SKIP=0
   if [ "$AUTO" -eq 0 ]; then
-    read -r -p "  -> Press [Enter] to run this step (or Ctrl-C to stop)... " _
+    read -r -p "  -> Press [Enter] to run this step, [s] to skip it, [q] to quit the demo: " key
+    case "${key//[[:space:]]/}" in
+      s|S)
+        SKIP=1
+        SKIPPED+=("$STAGE")
+        printf '\n[SKIP] %s — not run; going on to the next step.\n' "$STAGE"
+        ;;
+      q|Q)
+        printf '\n[q] quitting the demo — %s was not run.\n' "$STAGE"
+        exit 0
+        ;;
+    esac
   fi
+}
+
+# Ctrl-C at a guided prompt would otherwise kill this shell outright: `read` is
+# a bash builtin, so there is no child to absorb the signal (the prompt also
+# offers [q] for that reason). With this trap installed it becomes a clean
+# message and exit 130. While a child owns the terminal the signal belongs to
+# that child, and bash still runs this handler when the child is signalled -
+# measured - so in that case the handler returns and the demo carries on.
+demo_on_sigint() {
+  if [ "$CHILD_RUNNING" -eq 1 ]; then
+    printf '\n[demo] interrupted inside a tool - the demo is still running at %s.\n' "$STAGE"
+    return 0
+  fi
+  printf '\n[demo] interrupted at %s — stopping the demo.\n' "$STAGE"
+  exit 130
+}
+
+trap demo_on_sigint INT         # Ctrl-C at a prompt quits cleanly
+
+# Run a child that owns the terminal (the REPL, the stage-4 tools, the guided
+# voice prompt) with the trap told to look the other way: while CHILD_RUNNING
+# is 1, Ctrl-C belongs to that child, and demo_on_sigint returns instead of
+# exiting. Measured on bash 5.2: the terminal delivers SIGINT to the foreground
+# process group (this shell plus the child), so the demo shell *does* get the
+# signal - it just must not treat it as "quit". A non-zero child exit is
+# swallowed too: closing a tool or the REPL is not a demo failure.
+run_child() {
+  local rc=0
+  CHILD_RUNNING=1
+  "$@" || rc=$?
+  CHILD_RUNNING=0
+  return 0
+}
+
+# The interactive REPL uses the same guard and says it is back.
+run_repl() {
+  run_child "$@"
+  printf '\n[repl closed — back to the demo]\n'
 }
 
 check_contains() {
@@ -71,6 +148,7 @@ expect_box \
   "'sim running', pinhole geometry OK for all 4 waypoints, and all 8 Laya actions listed."
 pause_step
 
+if [ "$SKIP" -eq 0 ]; then
 "$PY" "$HERE/nav/execute.py" --check
 "$PY" "$HERE/nav/geometry.py" > /tmp/demo_geom.txt
 head -n 12 /tmp/demo_geom.txt
@@ -80,6 +158,7 @@ if [ "$AUTO" -eq 1 ]; then
 fi
 printf '\nAction vocabulary (sim/nav/actions.py):\n'
 run_checked "action table" "pickup" "$PY" "$HERE/nav/actions.py"
+fi
 
 # --------------------------------------------------------------------------- 1
 banner "2/8 — Ad-hoc Camera Snapshot, Palette Discovery, Custom Labels & YOLO Gate"
@@ -88,6 +167,7 @@ expect_box \
   "Saves PNG + annotated boxes + state JSON (paths are inside the container; the capture is copied back to sim/captures/); custom colour JSON merges cleanly; untrained YOLO backend refuses loudly instead of faking an empty room."
 pause_step
 
+if [ "$SKIP" -eq 0 ]; then
 echo '{"lemon": [240, 240, 60]}' > /tmp/demo_extra_labels.json
 run_checked "live snap + custom palette + state" "captured" \
   "$HERE/drive.sh" snap \
@@ -97,6 +177,7 @@ run_checked "live snap + custom palette + state" "captured" \
 
 run_checked "honest YOLO gate without trained weights" "unavailable" \
   "$HERE/drive.sh" snap --backend yolo
+fi
 
 # --------------------------------------------------------------------------- 2
 banner "3/8 — Flash & Hardware Indicator LED Plumbing"
@@ -105,10 +186,12 @@ expect_box \
   "Reports 'sim flash reaches pixels: no' honestly (Gazebo Fortress 6.18 ambient limit) while proving the service command path works ('flash on: ok')."
 pause_step
 
+if [ "$SKIP" -eq 0 ]; then
 run_checked "flash honesty check" "sim flash reaches pixels: no" \
   "$PY" "$HERE/nav/flash.py" check
 run_checked "in-container flash toggle" "flash on: ok" \
   "$HERE/drive.sh" nav f
+fi
 
 # --------------------------------------------------------------------------- 3
 banner "4/8 — Waypoint Navigation & Geometric Scan (Base + 2-View Living Room)"
@@ -117,6 +200,7 @@ expect_box \
   "Base verifies 2/2 (toolbox, mug); Living Room scans couch (4/4: remote, cushion, dog, blanket) AND TV (tv + stand), writing fresh state_*.json files."
 pause_step
 
+if [ "$SKIP" -eq 0 ]; then
 run_checked "drive + verify Base (stop 1)" "2/2 objects found" \
   "$HERE/drive.sh" nav 1
 run_checked "drive + verify Living Room (stop 3, 2 views)" "4/4 objects found" \
@@ -129,8 +213,8 @@ if [ "$AUTO" -eq 0 ] && [ -t 0 ] && [ -t 1 ]; then
     printf '  Type [m] to open interactive room_nav menu (1/2/3/s/f/g:cup/d:cup/q),\n'
     read -r -p "  or press [Enter] to continue to the Laya + Qwen closed loop: " choice || choice=""
     case "${choice:-}" in
-      k|K) "$HERE/drive.sh" || true ;;
-      m|M) "$HERE/drive.sh" nav || true ;;
+      k|K) run_child "$HERE/drive.sh" ;;
+      m|M) run_child "$HERE/drive.sh" nav ;;
       *) break ;;
     esac
     # Quitting the tool (Ctrl-C for teleop, q/Ctrl-C for the room_nav menu)
@@ -138,6 +222,7 @@ if [ "$AUTO" -eq 0 ] && [ -t 0 ] && [ -t 1 ]; then
     # Enter to move on to step 5.
     banner "4/8 — Waypoint Navigation & Geometric Scan (Base + 2-View Living Room)"
   done
+fi
 fi
 
 # --------------------------------------------------------------------------- 4
@@ -147,6 +232,7 @@ expect_box \
   "1) Vague 'what is cooking?' (no prior state) asks clarification without moving. 2) 'hello, how are you?' replies conversationally. 3) 'look at the kitchen table' drives to kitchen, scans 4 objects, and words reply via Qwen (plus ROBOT_LLM=0 template check). 4) 'stop right now' triggers immediate emergency stop."
 pause_step
 
+if [ "$SKIP" -eq 0 ]; then
 printf '\n[1] Intent: ask_clarification (vague utterance, no prior state):\n'
 run_checked "ask_clarification gate" "not sure what you meant" \
   "$HERE/ask.sh" "what is cooking?"
@@ -162,6 +248,7 @@ run_checked "inspect kitchen + Qwen prose" "apple" \
 printf '\n[4] Intent: stop (emergency-word rule bypasses model immediately):\n'
 run_checked "emergency stop" "Stopping." \
   "$HERE/ask.sh" "stop right now"
+fi
 
 # --------------------------------------------------------------------------- 5
 banner "6/8 — Multi-Turn REPL: Navigate, Report (Template Fallback), Pickup & Drop"
@@ -172,6 +259,7 @@ if [ "$AUTO" -eq 0 ]; then
   pause_step
 fi
 
+if [ "$SKIP" -eq 0 ]; then
 REPL_SCRIPT="$(cat <<'EOF'
 go to the kitchen
 tell me what the camera saw
@@ -224,10 +312,13 @@ PY
 ' >/dev/null 2>&1 || true
 
 if [ "$AUTO" -eq 0 ] && [ -t 0 ] && [ -t 1 ]; then
+  printf '\n  Leave the REPL with a blank line, Ctrl-D, or Ctrl-C - none of them stop\n'
+  printf '  the demo: it picks up again at step 7.\n'
   read -r -p "  -> Want to type your own live sentences in the REPL now? [y/N] " try_repl
   if [[ "${try_repl:-}" =~ ^[Yy]$ ]]; then
-    "$HERE/ask.sh"
+    run_repl "$HERE/ask.sh"      # trap-guarded: Ctrl-C stays in the REPL
   fi
+fi
 fi
 
 # --------------------------------------------------------------------------- 6
@@ -237,6 +328,7 @@ expect_box \
   "Prints 'you (heard): Hello, how are you?', waits for human 'y' confirmation before executing, prints reply, and voices it via Piper TTS (--speak, soft-failing cleanly if no speaker sink is open)."
 pause_step
 
+if [ "$SKIP" -eq 0 ]; then
 DEMO_WAV="/tmp/demo_spoken_command.wav"
 "$PY" - "$DEMO_WAV" <<'PYEOF'
 import os, subprocess, sys
@@ -257,12 +349,17 @@ if [ "$AUTO" -eq 1 ]; then
   check_contains "$VOICE_OUT" "you (heard):" "Whisper STT transcript shown"
   check_contains "$VOICE_OUT" "Hello" "confirmed voice turn executed"
 else
-  "$HERE/ask.sh" --wav "$DEMO_WAV" --speak || true
+  run_child "$HERE/ask.sh" --wav "$DEMO_WAV" --speak
+fi
 fi
 
 # --------------------------------------------------------------------------- 7
 banner "8/8 — Optional Live Microphone Speech Input (--voice)"
-if [ "$AUTO" -eq 1 ]; then
+# Step 8 has no pause_step of its own (its first question IS the mic prompt),
+# so it follows the key pressed at step 7: [s] there skips both.
+if [ "$SKIP" -eq 1 ] && [ "$AUTO" -eq 0 ]; then
+  printf '\n[SKIP] %s — live microphone stage not run.\n' "$STAGE"
+elif [ "$AUTO" -eq 1 ]; then
   printf '[SKIP in --verify] Live human microphone capture requires a person speaking.\n'
   printf 'Run interactively with:  ROBOT_STT_DEVICE=plughw:1,0 ./sim/ask.sh --voice --speak\n'
 else
@@ -276,5 +373,12 @@ else
 fi
 
 printf '\n========================================================================\n'
-printf 'ALL DEMO STEPS COMPLETE.\n'
+if [ "${#SKIPPED[@]}" -eq 0 ]; then
+  printf 'ALL DEMO STEPS COMPLETE.\n'
+else
+  printf 'DEMO COMPLETE — %d of 8 stages were SKIPPED:\n' "${#SKIPPED[@]}"
+  for _stage in "${SKIPPED[@]}"; do
+    printf '  [SKIP] %s\n' "$_stage"
+  done
+fi
 printf '========================================================================\n'

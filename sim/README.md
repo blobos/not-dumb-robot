@@ -31,9 +31,12 @@ robot is in frame as soon as the world loads.
 ### One-command demo
 
 With the sim already up, `./sim/demo.sh` walks every lane in eight stages and
-pauses for human input at each one; `./sim/demo.sh --verify` runs the same
-stages without pauses and asserts each expected output, exiting non-zero on the
-first miss. The stages cover preflight and camera geometry, an ad-hoc snapshot
+pauses for human input at each one: **[Enter]** runs the stage, **[s]** skips it
+and carries on (printing `[SKIP] 4/8 — <stage>` instead of running anything from
+it; the closing summary lists what was skipped), and **[q]** quits the demo.
+`./sim/demo.sh --verify` runs the same stages without pauses and asserts each
+expected output, exiting non-zero on the first miss; it never prompts and never
+skips. The stages cover preflight and camera geometry, an ad-hoc snapshot
 with custom palette labels (plus the honest YOLO "unavailable" gate), flash,
 waypoint navigation and scans, the closed loop's clarification/chat/inspect/
 stop turns, a six-turn REPL that exercises pickup and drop, and a Piper →
@@ -830,6 +833,12 @@ User -> Laya (resolve.py) -> robot_action (execute.py) -> Robot -> CV (room_nav)
 ./sim/ask.sh                          # terminal 2: REPL prompt instead
 ```
 
+In the REPL, leave with a blank line, Ctrl-D or Ctrl-C — the prompt says so
+(`you> (blank line, Ctrl-D or Ctrl-C leaves)`). Inside `./sim/demo.sh` those
+only end the REPL: the demo prints `[repl closed — back to the demo]` and
+carries on. Ctrl-C in the middle of a turn drops that turn (nothing is reported
+as done) and returns to the prompt.
+
 `ask.sh` runs on the **host** — Laya lives there, beside the LLM, per the
 proposal — so it never sources the ROS workspace itself; the robot leg runs
 inside the container via `execute.py`, which drives the existing
@@ -873,6 +882,7 @@ Speech input is wired up (see the Speech section below).
 
 ```bash
 python3 -m pytest sim/nav/test_loop.py -q   # 9 tests, fakes only, no sim
+python3 -m pytest sim/nav/test_repl.py -q   # REPL prompt / Ctrl-C handling
 python3 -m pytest sim/nav/test_llm.py -q    # prose lane, fake transport
 python3 -m pytest sim/nav/test_audio.py -q  # speech lanes, fakes only
 ```

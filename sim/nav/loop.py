@@ -506,16 +506,27 @@ def _main(argv):
         _result, code = _run_turn(' '.join(args.utterance), state, args)
         return code
 
-    print("Ask the robot something (blank line or Ctrl-D to quit).")
+    print("Ask the robot something.")
+    print("Leave with a blank line, Ctrl-D or Ctrl-C - any of them only ends this "
+          "REPL.")
     while True:
         try:
-            line = input('you> ')
+            line = input('you> (blank line, Ctrl-D or Ctrl-C leaves) ')
         except (EOFError, KeyboardInterrupt):
             print()
             break
         if not line.strip():
             break
-        result, _code = _run_turn(line, state, args)
+        try:
+            result, _code = _run_turn(line, state, args)
+        except KeyboardInterrupt:
+            # Ctrl-C in the middle of a turn. The robot leg is a `docker exec`
+            # under a bounded `timeout -k` (execute.py), so it stops on its own;
+            # the turn is dropped, not reported as done, and the prompt returns.
+            print()
+            print("Stopped that turn - nothing reported as done. Back at the "
+                  "prompt.")
+            continue
         state = result.get('state')
     return 0
 

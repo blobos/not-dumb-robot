@@ -14,8 +14,20 @@ something, it says so.
 
 | Mode | Command | For |
 |---|---|---|
-| Guided | `./sim/demo.sh` | A live audience. Prints the human input and expected outcome for each stage, then waits for Enter before running it. |
+| Guided | `./sim/demo.sh` | A live audience. Prints the human input and expected outcome for each stage, then waits: **[Enter]** runs it, **[s]** skips it, **[q]** quits the demo. |
 | Self-check | `./sim/demo.sh --verify` | Rehearsal and CI. Same stages, no pauses, asserts each expected output and exits non-zero on the first miss. |
+
+At every `-> Press [Enter] to run this step...` prompt in guided mode:
+
+| Key | Effect |
+|---|---|
+| `Enter` | run the stage, exactly as before |
+| `s` | skip the stage body and go on. Prints `[SKIP] 4/8 — <stage>` (never `[PASS]`) and nothing from that stage runs; the closing summary lists what you skipped |
+| `q` | stop the demo here (same as Ctrl-C at the prompt, minus the signal noise) |
+| `Ctrl-C` | also stops the demo, cleanly: `[demo] interrupted at <stage> — stopping the demo.` |
+
+`--verify` never prompts, so it never skips: every stage runs and asserts.
+Stage 8 has no prompt of its own, so an `s` at stage 7 skips both.
 
 With the sim already up, a full `--verify` run took about **10 minutes** on this
 host. The guided mode adds your narration, the pauses, and any optional hands-on
@@ -85,7 +97,9 @@ Two terminals:
 ```
 
 Each stage prints `HUMAN INPUT` and `EXPECTED OUTCOME` first. Read the expected
-outcome to yourself, press Enter, then narrate what appeared. The quotes below
+outcome to yourself, press Enter, then narrate what appeared. If a stage is slow, broken
+or not this audience's, press `s` instead: it prints `[SKIP] 4/8 — <stage>`, runs
+nothing from that stage, and carries on. `q` or Ctrl-C stops the demo. The quotes below
 are from the verified run, not from the script's intentions.
 
 ### Stage 1 of 8 — Preflight, camera geometry, action vocabulary
@@ -177,10 +191,18 @@ teleop, `m` for the room menu (`1` base, `2` kitchen, `3` living, `s` scan,
 `f` flash, `g:cup` / `d:cup`, `q` quit). Skip them on a tight schedule: press
 Enter at that prompt to go straight on to Stage 5.
 
+Skipping the **whole** stage is the `s` key at the Stage 4 prompt, before any of
+it runs: `[SKIP] 4/8 — Waypoint Navigation & Geometric Scan (Base + 2-View
+Living Room)` appears, neither drive runs, and the teleop / room-menu sub-prompts
+are skipped too. On a tight schedule that is the one to press, not the Enter at
+the sub-prompt below.
+
 Quitting either tool — Ctrl-C for teleop, `q` or Ctrl-C for the room menu —
 returns you to the Stage 4 prompt rather than advancing, so you can drive or
-scan again, or press Enter to continue to Stage 5. Nothing in Stage 4 is
-re-run when you come back; only the banner and the prompt are reprinted.
+scan again, or press Enter to continue to Stage 5. Those two tools own the
+terminal while they run, so Ctrl-C there belongs to the tool, not the demo.
+Nothing in Stage 4 is re-run when you come back; only the banner and the prompt
+are reprinted.
 
 ### Stage 5 of 8 — One-shot natural language
 
@@ -244,6 +266,25 @@ teleports the base without turning the wheels, so without the resync a following
 drive would be offset. If you skip the script and drive by hand afterwards,
 expect that offset; the clean fix is a sim restart.
 
+**Leaving the live REPL (the `[y/N]` prompt after the scripted session) is safe
+now.** The `you>` prompt itself says how: `you> (blank line, Ctrl-D or Ctrl-C
+leaves)`. All three end the REPL and nothing else — the demo prints
+`[repl closed — back to the demo]` and goes on to Stage 7. The reason it used to
+kill the demo was a process-group problem, not a `loop.py` bug: the terminal
+sends SIGINT to the whole foreground group, so the demo's shell received it too.
+`demo.sh` now installs a SIGINT trap that treats Ctrl-C as "the child owns the
+terminal, carry on" while the REPL, the Stage 4 tools or the guided voice prompt
+are running (`CHILD_RUNNING=1` in the script), and as a clean `[demo]
+interrupted at <stage> — stopping the demo.` / exit 130 at its own prompts.
+Ctrl-C in the middle of a turn is handled too: the turn is dropped with
+`Stopped that turn - nothing reported as done. Back at the prompt.` and the
+prompt returns; it is never reported as a finished action.
+
+One visible side effect: while a child owns the terminal, Ctrl-C also prints
+`[demo] interrupted inside a tool - the demo is still running at <stage>.` That
+line is the trap noticing the signal, not a failure — the tool's own output and
+the demo carry on.
+
 ### Stage 7 of 8 — Speech out and speech in
 
 **Shows:** Piper speaks a sentence, Whisper transcribes it, and nothing executes
@@ -279,8 +320,9 @@ H-6)." `--verify` skips this stage because it needs a person.
 ## Free-form Q&A: sentences that work
 
 These were resolved on 2026-12-24 with the shipped action descriptions. Use
-them in the REPL (`./sim/ask.sh`, one turn per line, blank line to quit) rather
-than improvising under pressure.
+them in the REPL (`./sim/ask.sh`, one turn per line; leave with a blank line,
+Ctrl-D or Ctrl-C — inside the demo all three only leave the REPL) rather than
+improvising under pressure.
 
 | Intent | Sentences verified to resolve to it |
 |---|---|
@@ -355,8 +397,9 @@ Say these plainly if asked; they are measured, not hedged.
 |---|---|
 | `./sim/run.sh` / `./sim/run.sh gui:=false` | start the world, with or without a window |
 | `./sim/demo.sh` / `./sim/demo.sh --verify` | guided tour / asserted self-check |
+| guided prompt: `Enter` / `s` / `q` | run the stage / skip it (`[SKIP] n/8 — ...`) / quit the demo |
 | `./sim/ask.sh "sentence"` | one turn, no REPL |
-| `./sim/ask.sh` | REPL; keeps state across turns |
+| `./sim/ask.sh` | REPL; keeps state across turns. Leave with a blank line, Ctrl-D or Ctrl-C |
 | `./sim/ask.sh --wav clip.wav --speak` | transcribe a file, confirm, answer aloud |
 | `./sim/drive.sh` / `./sim/drive.sh nav` | keyboard teleop / room menu |
 | `./sim/drive.sh snap --draw /tmp/x.png` | one frame and its labels (paths are inside the container; the raw frame is copied back to `sim/captures/`) |
