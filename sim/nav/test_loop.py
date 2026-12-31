@@ -478,3 +478,98 @@ def test_clarification_never_words_intent_candidates_as_seen_objects():
     assert 'ask_clarification' not in sentence and 'inspect' not in sentence
 
 
+# ---------------------------------------------- failure reason + self-location
+
+
+def test_failed_look_names_the_executor_reason_when_there_is_one():
+    # step() puts execute.run's last_error into result['reason']
+    # (loop.py: result['reason'] = reason or executor.last_error). reply() used
+    # to drop it for every failure except a grasp - so a dead sim read as a
+    # "could not get a fresh look" vision failure. With a reason it is named
+    # in the sentence, in the same style as the grasp branch.
+    agent = FakeAgent([confident('inspect', room='kitchen')])
+    execute = FakeExecute(None)
+    execute.last_error = ('sim not running (no /depth_cam/depth_cam in the '
+                          'container; start it with ./sim/run.sh)')
+
+    result = loop.step("what's on the table", agent=agent, executor=execute)
+
+    assert result['next'] == 'error'
+    assert result['reason'] == execute.last_error
+    sentence = loop.reply(result)
+    assert 'could not get a fresh look' in sentence
+    assert 'sim not running' in sentence
+    assert sentence.endswith('so I cannot tell what is there right now.')
+    assert 'apple' not in sentence and 'kitchen' not in sentence
+
+
+def test_failed_look_with_no_reason_keeps_the_plain_sentence():
+    # No reason -> no invented cause: the sentence is exactly the one that
+    # shipped before the reason was threaded through.
+    result = dict(intent='inspect', args={'room': 'kitchen'}, state=None,
+                  next='error', executed=True, reason=None)
+    assert loop.reply(result) == (
+        'I could not get a fresh look from the robot, so I cannot tell what '
+        'is there right now.')
+
+
+def test_failed_look_with_empty_reason_keeps_the_plain_sentence():
+    result = dict(intent='inspect', args={'room': 'kitchen'}, state=None,
+                  next='error', executed=True, reason='')
+    assert loop.reply(result) == (
+        'I could not get a fresh look from the robot, so I cannot tell what '
+        'is there right now.')
+
+
+def test_prose_lane_does_not_swallow_the_generic_failure_reason(
+        monkeypatch):
+    # The reason is a failure report, so the model must not word it away -
+    # the same rule as failed_grasp above.
+    import llm
+    monkeypatch.setenv('ROBOT_LLM', '1')
+    monkeypatch.setattr(llm, 'generate_sentence',
+                        lambda prompt: 'Nothing is seen.')
+    result = dict(intent='inspect', args={'room': 'kitchen'}, state=None,
+                  next='error', executed=True,
+                  reason='scan timed out after 30s')
+    sentence = loop.reply(result)
+    assert 'scan timed out after 30s' in sentence
+    assert 'Nothing is seen' not in sentence
+
+
+def test_self_location_question_answers_without_driving_or_scanning():
+    # "where are you right now?" used to resolve to inspect/living/'3' - a
+    # drive and a scan for a question about the robot's own location, which
+    # the state cannot answer (no pose; room is only the last scan). Now it
+    # is terminal: the executor is never called, and reply() answers from the
+    # prior state's room and says it has no pose to report.
+    agent = FakeAgent([confident('inspect', room='kitchen')])
+    execute = FakeExecute(None)
+
+    result = loop.step('where are you right now?', state=TABLE_STATE,
+                       agent=agent, executor=execute)
+
+    assert result['intent'] == 'report'
+    assert result['args']['task'] == 'self_location'
+    assert result['command'] is None
+    assert result['executed'] is False
+    assert result['next'] == 'done'
+    assert execute.calls == []          # no drive, no scan
+    assert agent.calls == []            # the model was not consulted
+
+    sentence = loop.reply(result)
+    assert 'kitchen' in sentence
+    assert 'no pose' in sentence
+    assert 'fresh look' not in sentence
+    assert 'apple' not in sentence
+
+
+def test_self_location_without_prior_state_says_it_has_no_position():
+    result = loop.step('where are you?', state=None,
+                       agent=FakeAgent([confident('inspect')]),
+                       executor=FakeExecute(None))
+    assert result['intent'] == 'report'
+    assert result['next'] == 'done'
+    sentence = loop.reply(result)
+    assert 'cannot report my own position' in sentence
+    assert 'no pose' in sentence

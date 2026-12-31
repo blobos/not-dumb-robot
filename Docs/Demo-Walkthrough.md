@@ -334,8 +334,9 @@ improvising under pressure.
 | chat | `hello, how are you?` |
 | ask_clarification | `what is cooking?` |
 | stop | `stop right now` |
+| self-location (`report`, terminal) | `where are you?`, `where are you right now?` - says the robot has no pose and names the last scanned room, if any; no drive, no scan |
 
-Two rules keep a live demo out of trouble:
+Three rules keep a live demo out of trouble:
 
 1. **Pickup and drop need a scan first in the same session.** The object slot is
    filled from the prior state's labels, and a one-shot `ask.sh` starts with no
@@ -347,6 +348,12 @@ Two rules keep a live demo out of trouble:
    `go to the base station` asks for clarification. `go to base` works. If a
    sentence lands oddly, that is the measured 73.4% resolver in public: say so
    and rephrase.
+3. **"Where are you?" has no honest answer beyond what was scanned.** The
+   robot's state has no pose (see "What not to claim"), so the question is
+   short-circuited to a plain statement of that limit - naming the room of the
+   last scan when there is one - instead of a drive. It used to resolve to
+   `inspect`, living room, and die into `I could not get a fresh look` when
+   the sim was down; do not demo it as a robot that knows where it is.
 
 ## If something goes wrong
 
@@ -355,7 +362,7 @@ Two rules keep a live demo out of trouble:
 | `container ... is not running` | Docker or the container is down | start Docker, then the container; the sim cannot run without it |
 | `the sim is not publishing /depth_cam/depth_cam yet` | Gazebo still starting, or the launch died | wait a minute; if it persists, Ctrl-C `run.sh` and start it again |
 | No Gazebo window | GNOME put it behind everything | `python3 sim/raise_window.py`, `Super`+`Tab`, or run `gui:=false` (everything but the picture still works) |
-| `I could not get a fresh look...` | an executed turn produced no state | read the container log; often the sim died or the scan timed out (`execute.run` prints the reason) |
+| `I could not get a fresh look from the robot (...)` | an executed turn produced no state | the bracketed text is the executor's own reason (`sim not running ...`, a scan timeout, a failed `room_nav.py`); a dead sim used to read like a vision failure, so fix what it names first |
 | Qwen reply is a fragment or echoes the state | 1.7B prose lane | expected; the template fallback is load-bearing. `ROBOT_LLM=0` shows the deterministic sentence |
 | No voice, only text | no audio sink or venv | `--speak` fails soft by design; the printed reply is the answer |
 | Whisper hears the wrong thing | mic device/level | `arecord -l`, set `ROBOT_STT_DEVICE`, re-run; the transcript is shown and gated, so nothing wrong executes |
@@ -390,6 +397,12 @@ Say these plainly if asked; they are measured, not hedged.
   talking into the mic is not.
 - Pose in the sim is ground truth from `/odom`; there is no SLAM and no map
   beyond the four waypoints.
+- **The robot has no self-location in its state.** No pose, no x/y, no yaw,
+  no SLAM; `state.py` builds only `room`, objects and a summary, and `room` is
+  just the waypoint the last scan was taken at (`None` on a turn that did not
+  scan). So "where are you" cannot be answered from what the robot knows. Ask
+  it and it says so plainly - naming the last scanned room when it has one -
+  and it does not drive anywhere to look; it will not invent a position.
 
 ## Cheat sheet
 

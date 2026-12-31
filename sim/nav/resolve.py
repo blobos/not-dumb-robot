@@ -34,6 +34,16 @@ has to know Laya's answer shape.
   ``unsupported: True`` (``actions.available`` is False; no executor).
 * **Emergency words win over everything:** un-negated whole-word
   stop/halt/freeze -> ``stop`` without consulting the model.
+* **"Where are you" is not a look.** The robot has no pose in its state
+  (``state.py``: no x/y, no yaw; ``room`` is only the waypoint of the last
+  scan), so a question about its own location cannot be answered by looking.
+  A whole-word pattern for exactly that phrasing short-circuits to
+  ``report`` with ``args['task'] = 'self_location'`` - terminal, no drive,
+  no scan, no ninth action label - and ``loop.reply`` answers it from what
+  the state actually holds. Measured before the rule existed:
+  ``resolve('where are you right now?')`` came back ``inspect`` with room
+  ``living`` and ``command='3'`` - a drive and a scan the question never
+  asked for.
 * **State via ``state.prompt()``** (reused, lazily imported because
   ``state.py`` sits on the cv2 stack; falls back to ``summary`` like
   ``decide._render``). No ROS imports; runs on the host.
@@ -62,6 +72,18 @@ _EMERGENCY_WORDS = frozenset({'stop', 'halt', 'freeze'})
 _NEGATION_WORDS = frozenset({'no', 'not', 'never', "don't", 'dont', "isn't",
                              'isnt', "can't", 'cant'})
 _WORD_RE = re.compile(r"[a-z]+(?:'[a-z]+)?")
+
+# "Where are you" - a question about the robot's own location. Matched as a
+# whole-word pattern, like the emergency words above, and answered from the
+# state rather than by looking: the robot has no pose in its state (see
+# _self_location_result). Kept narrow on purpose - it must not swallow
+# "where is the cup" (objects) or "tell me what you saw" (report).
+_SELF_LOCATION_RES = (
+    re.compile(r"\bwhere\s+are\s+you\b"),
+    re.compile(r"\bwhere\s+am\s+i\b"),
+    re.compile(r"\bwhere(?:'s|\s+is)\s+(?:the\s+)?robot\b"),
+    re.compile(r"\b(?:what|which)\s+room\s+(?:are\s+you|is\s+the\s+robot)\b"),
+)
 
 # Per-process cache for the default agent; None until first real use, so
 # importing this module loads no checkpoint.
@@ -228,6 +250,19 @@ def _is_emergency(utterance):
     return False
 
 
+def _is_self_location(utterance):
+    """A question about where the robot itself is: 'where are you', 'where am
+    I', 'what room are you in', 'where is the robot'.
+
+    Whole-word pattern, like ``_is_emergency``: it is a phrasing rule, not
+    a substring test, and it must not swallow 'where is the cup' or
+    'tell me what you saw'. See ``_self_location_result`` for why these
+    questions are short-circuited instead of being given to the model.
+    """
+    text = (utterance or '').lower()
+    return any(rx.search(text) for rx in _SELF_LOCATION_RES)
+
+
 def _base_result(intent, confidence=None, margin=None, route=None,
                  candidates=(), unsupported=False, command=None,
                  reason=None, raw=None):
@@ -251,6 +286,33 @@ def _emergency_result(utterance):
         candidates=[dict(intent='stop', probability=1.0)],
         reason='emergency stop word in %r; model not consulted' % utterance,
         raw={})
+
+
+def _self_location_result(utterance):
+    """Terminal answer for a question about the robot's own location.
+
+    It is a ``report`` (terminal, no ``command``) rather than a new ninth
+    label: ``actions.ACTIONS`` is the proposal's eight-action vocabulary and
+    ``test_actions.py`` pins it, and nothing in it means "say where you
+    are". ``args['task'] = 'self_location'`` marks the turn so
+    ``loop.reply`` answers from what the state actually holds - ``room`` is
+    the waypoint of the last scan and ``state.py`` has no pose (no x/y, no
+    yaw), so a look cannot answer "where are you". Answering it honestly
+    means saying so, not driving to the living room to scan a table.
+    """
+    return _base_result(
+        'report', confidence=1.0, margin=1.0, route='auto',
+        candidates=[dict(intent='report', probability=1.0)],
+        reason=('self-location question in %r; model not consulted - this '
+                'stack has no pose in its state, so a look cannot answer it')
+               % utterance,
+        raw={})
+
+
+def _self_location(outcome):
+    """Mark an outcome as the self-location short-circuit (args.task)."""
+    outcome['args']['task'] = 'self_location'
+    return outcome
 
 
 def _finalize(utterance, raw, state=None):
@@ -311,6 +373,8 @@ def resolve(utterance, state=None, agent=None):
                             reason='empty utterance; nothing to resolve')
     if _is_emergency(utterance):
         return _emergency_result(utterance)
+    if _is_self_location(utterance):
+        return _self_location(_self_location_result(utterance))
     agent = agent if agent is not None else _default_agent()
     text = _typed_sentence(utterance, state)
     questions = actions.questions(_candidate_labels(state))
@@ -321,8 +385,8 @@ def resolve(utterance, state=None, agent=None):
 def classify_batch(utterances, state=None, agent=None):
     """Resolve many utterances reusing one agent (predict_batch if offered).
 
-    Results stay in input order; emergency/empty utterances short-circuit
-    locally. An empty batch returns [] without loading a model.
+    Results stay in input order; emergency/empty/self-location utterances
+    short-circuit locally. An empty batch returns [] without loading a model.
     """
     utterances = list(utterances or ())
     if not utterances:
@@ -338,6 +402,8 @@ def classify_batch(utterances, state=None, agent=None):
                 reason='empty utterance; nothing to resolve')
         elif _is_emergency(utterance):
             results[i] = _emergency_result(utterance)
+        elif _is_self_location(utterance):
+            results[i] = _self_location(_self_location_result(utterance))
         else:
             pending.append(i)
             texts.append(_typed_sentence(utterance, state))

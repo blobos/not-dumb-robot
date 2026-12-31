@@ -11,7 +11,15 @@ got silence), 'inspect' (expected objects unseen; look again),
 
 A step whose fresh state is None is a failure to report, never a success:
 ``next`` is 'error', the prior state is dropped rather than re-sold as
-fresh, and ``reply()`` says so plainly.
+fresh, and ``reply()`` says so plainly - with the executor's reason when
+``step()`` carries one (``result['reason']``: 'sim not running ...', a
+scan timeout, ...), so a dead sim does not read as a vision failure.
+
+A question about the robot's own location ('where are you', 'where am I')
+is not a look and not a drive: ``resolve`` short-circuits it to a terminal
+``report`` marked ``args['task'] = 'self_location'``, and ``reply()``
+answers from the state's ``room`` alone (the waypoint of the last scan -
+``state.py`` has no pose) or says it has no position to report.
 
 ``reply()`` asks ``_generate()`` for prose first - Qwen, per the
 proposal, via ``llm.py`` - and falls back to deterministic template prose
@@ -105,6 +113,10 @@ def _decide_next(resolved, fresh, executed):
     if resolved.get('route') == 'review' or \
             resolved.get('intent') == 'ask_clarification':
         return 'ask_clarification'
+    if (resolved.get('args') or {}).get('task') == 'self_location':
+        # Answered from the prior state's room; nothing to look at or ask
+        # about, and the prior state's missing tail is not this turn's.
+        return 'done'
     state = fresh if isinstance(fresh, dict) else {}
     if state.get('missing'):
         # Expected but unseen: nothing seen at all -> look again; something
@@ -251,8 +263,16 @@ def reply(result):
     appended deterministically via ``_with_missing_caveat`` - never left
     to the model, which measuredly drops it or presents the missing item
     as seen. A failed step
-    (``next == 'error'`` or a None state after execution) says so plainly
-    and borrows no summary from an earlier turn.
+    (``next == 'error'`` or a None state after execution) says so plainly,
+    borrows no summary from an earlier turn, and names the executor's
+    reason when the step carries one (``result['reason']``) - so a dead sim
+    reads as 'sim not running ...' and not as a vision failure. No reason
+    -> the sentence is the bare one, with no invented cause.
+
+    A self-location turn (``args['task'] == 'self_location'``, set by
+    ``resolve._is_self_location``) is answered from the state's own
+    ``room`` - the waypoint the last scan was taken at - and says plainly
+    that the robot has no pose to report; it never claims a fresh look.
     """
     state = result.get('state')
     if result.get('next') == 'error' or \
@@ -267,8 +287,15 @@ def reply(result):
             detail = (' (%s)' % reason) if reason else ''
             return ('I tried to %s the %s but the grasp failed%s.'
                     % (verb, target, detail))
-        return ('I could not get a fresh look from the robot, so I cannot '
-                'tell what is there right now.')
+        # A failed look is reported as the executor saw it. ``step()`` puts
+        # the reason in ``result['reason']`` (execute.run's ``last_error``:
+        # 'sim not running ...', a scan timeout, ...); dropping it made a
+        # dead sim look like a vision failure. No reason -> no invented
+        # cause, the sentence stays exactly as before.
+        reason = result.get('reason') or ''
+        detail = (' (%s)' % reason) if reason else ''
+        return ('I could not get a fresh look from the robot%s, so I cannot '
+                'tell what is there right now.' % detail)
 
     if result.get('unsupported'):
         # Genuinely no executor in this stack (capability 'none'). pickup/
@@ -303,6 +330,23 @@ def reply(result):
         return 'Stopping.'
     if result.get('intent') == 'chat':
         return 'Hello - ready for a command.'
+
+    if (result.get('args') or {}).get('task') == 'self_location':
+        # 'where are you' is not a look and not a drive: ``resolve`` stops a
+        # self-location question before the model (``_is_self_location``).
+        # The state has no pose - ``room`` is only the waypoint the last
+        # scan was taken at - so the only honest answer is that room (as
+        # the last known location) or a plain statement that there is no
+        # position to report. Never rendered from a summary as if the robot
+        # had just looked.
+        room = _room_of(state)
+        if room:
+            return ('The last scan was taken in the %s, so that is the last '
+                    'place I know of - but I cannot report my own position: '
+                    'there is no pose in my state.' % room)
+        return ('I cannot report my own position - there is no pose in my '
+                'state, and no scan has been taken yet for a last known '
+                'room.')
 
     # Bare state text only: llm.py owns the single instruction prefix.
     # The seen-only summary (no `missing` tail) is what gets worded; the

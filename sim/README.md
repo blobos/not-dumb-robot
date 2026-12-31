@@ -758,7 +758,7 @@ list, and nothing outside the table can come back from the model:
 | `navigate` | continues | `room` | yes |
 | `pickup` | continues | `object` | yes (`g:<object>` → `grasp.py`) |
 | `drop` | continues | `object` | yes (`d:<object>` → `grasp.py`) |
-| `report` | terminal | - | LLM lane |
+| `report` | terminal | - | LLM lane (also answers a self-location question - see the closed loop) |
 | `ask_clarification` | terminal | - | LLM lane |
 | `chat` | terminal | - | LLM lane |
 | `stop` | terminal | - | LLM lane |
@@ -862,6 +862,11 @@ The middle turn is the loop being honest: `pickup` executes via `grasp.py`,
 and the reply names what is actually held and how (`friction` vs attach
 lock). A *failed* grasp replies "I tried to pick up the apple but the grasp
 failed (…)" with `next='error'` — never a silent no-op dressed as success.
+A failed *look* names its cause too: `I could not get a fresh look from the
+robot (sim not running ...)`, with the executor's own reason from
+`result['reason']` (`execute.run`'s `last_error`). No reason -> the bare
+sentence, no invented cause. Before that, a dead sim read like a vision
+failure.
 
 `step(utterance, state=None, agent=None)` returns the resolved intent, args,
 confidence, margin, the `room_nav` request token, the fresh state, and a
@@ -880,8 +885,23 @@ friction (measured: fingertips ride above tabletop objects at every pose
 that reaches reliably, and closing at the stance stalls on contact).
 Speech input is wired up (see the Speech section below).
 
+**"Where are you" is not a look.** The state has no pose (`state.py` builds
+only `room`, objects and a summary, and `room` is just the waypoint the last
+scan was taken at — `None` on a turn that did not scan), so the robot
+cannot say where it is. `where are you` / `where am I` / `what room are you
+in` are short-circuited in `resolve.py` (a whole-word rule, like the
+emergency words) to a terminal `report` marked `args['task'] =
+'self_location'` — no ninth action label, no drive, no scan — and `reply()`
+answers from `state['room']` alone: "The last scan was taken in the kitchen,
+so that is the last place I know of - but I cannot report my own position:
+there is no pose in my state." Before that rule `resolve('where are you
+right now?')` came back `inspect`, room living, token `3`: a drive and a
+scan the question never asked for, which died into "I could not get a fresh
+look" whenever the sim was down. Do not demo it as a robot that knows where
+it is.
+
 ```bash
-python3 -m pytest sim/nav/test_loop.py -q   # 9 tests, fakes only, no sim
+python3 -m pytest sim/nav/test_loop.py -q   # 24 tests, fakes only, no sim
 python3 -m pytest sim/nav/test_repl.py -q   # REPL prompt / Ctrl-C handling
 python3 -m pytest sim/nav/test_llm.py -q    # prose lane, fake transport
 python3 -m pytest sim/nav/test_audio.py -q  # speech lanes, fakes only
@@ -1222,6 +1242,13 @@ holdout set  (eval_holdout.py)   69/94  73.4%   pair 21/24  room 16/19  ask 20/9
   `stop` fixes those only by moving them to `chat`/`ask_clarification`,
   which is why that change was measured and rejected (see "The third
   retune" above).
+* **No self-location in the state.** No pose, no x/y, no yaw, no SLAM;
+  `state.py` has `room` only, from the last scan's waypoint. So "where are
+  you" is not answerable from what the robot knows: the self-location rule
+  above makes it say that plainly (naming the last scanned room when there
+  is one) instead of driving to look. Pose in the sim is ground truth from
+  `/odom`; that is Gazebo's, not the robot's state, and there is no map
+  beyond the four waypoints.
 
 ## Grasp and drop (grasp executor)
 

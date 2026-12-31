@@ -375,6 +375,67 @@ def test_model_chosen_stop_is_stop_and_supported():
     assert len(agent.calls) == 1
 
 
+# ------------------------------------------------------------ self-location
+
+# Measured on the real resolver before the rule existed (2026-12-31):
+# 'where are you right now?' -> inspect, room living, command '3';
+# 'where are you?' -> inspect/living/'3'; 'what room are you in?' ->
+# inspect/kitchen/'2'. A question about the robot's own location was a drive
+# and a scan - but state.py has no pose and room is only the last scan's
+# waypoint, so the look could never answer it.
+@pytest.mark.parametrize('utterance', [
+    'where are you right now?',
+    'where are you right now',
+    'where are you?',
+    'where are you',
+    'where are you located?',
+    'where am I?',
+    'what room are you in?',
+    'which room are you in',
+    'where is the robot?',
+    "where's the robot",
+    'Where Are You Right Now?',
+])
+def test_self_location_question_is_terminal_report_not_a_drive(utterance):
+    # The short-circuit comes before the model, so even a fake screaming
+    # "inspect/living" cannot make it drive. Terminal: no command token.
+    agent = FakeAgent(confident('inspect', room='living'))
+    out = resolver.resolve(utterance, agent=agent)
+    assert out['intent'] == 'report', (utterance, out)
+    assert out['args']['task'] == 'self_location'
+    assert out['command'] is None
+    assert out['unsupported'] is False
+    assert agent.calls == [] and agent.batch_calls == []
+
+
+def test_self_location_rule_does_not_swallow_other_questions():
+    # Whole-word pattern, narrow on purpose: object questions, room requests
+    # and reports must still reach the model, and the vocabulary is unchanged.
+    assert not resolver._is_self_location("where is the cup?")
+    for utterance in ("where is the cup?", "where is the fork?",
+                      "what is on the table", "tell me what you saw",
+                      "go to the kitchen", "where are the plates?"):
+        assert not resolver._is_self_location(utterance), utterance
+    assert set(actions.ACTIONS) == {
+        'inspect', 'navigate', 'pickup', 'drop', 'report',
+        'ask_clarification', 'chat', 'stop'}
+    assert len(actions.labels()) == 8
+
+
+def test_self_location_short_circuits_in_a_batch_too():
+    agent = FakeAgent(queue=[confident('inspect', room='kitchen')])
+    out = resolver.classify_batch(
+        ['where are you?', 'what is on the table'], agent=agent)
+    assert out[0]['intent'] == 'report'
+    assert out[0]['args']['task'] == 'self_location'
+    assert out[0]['command'] is None
+    assert out[1]['intent'] == 'inspect'
+    # only the non-self-location one reached the model (batch path)
+    assert len(agent.batch_calls) == 1
+    assert len(agent.batch_calls[0]['states']) == 1
+    assert 'where are you' not in agent.batch_calls[0]['states'][0]
+
+
 # -------------------------------------------------------------------- state
 
 def test_state_changes_the_string_handed_to_the_agent():
