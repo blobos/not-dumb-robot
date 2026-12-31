@@ -174,7 +174,13 @@ the proposal draws between verifying a scan and discovering objects.
 
 The stage then offers two optional hands-on checks: `k` for raw keyboard
 teleop, `m` for the room menu (`1` base, `2` kitchen, `3` living, `s` scan,
-`f` flash, `g:cup` / `d:cup`, `q` quit). Skip them on a tight schedule.
+`f` flash, `g:cup` / `d:cup`, `q` quit). Skip them on a tight schedule: press
+Enter at that prompt to go straight on to Stage 5.
+
+Quitting either tool — Ctrl-C for teleop, `q` or Ctrl-C for the room menu —
+returns you to the Stage 4 prompt rather than advancing, so you can drive or
+scan again, or press Enter to continue to Stage 5. Nothing in Stage 4 is
+re-run when you come back; only the banner and the prompt are reprinted.
 
 ### Stage 5 of 8 — One-shot natural language
 

@@ -123,14 +123,21 @@ run_checked "drive + verify Living Room (stop 3, 2 views)" "4/4 objects found" \
   "$HERE/drive.sh" nav 3
 
 if [ "$AUTO" -eq 0 ] && [ -t 0 ] && [ -t 1 ]; then
-  printf '\nOptional manual control check (human keyboard input):\n'
-  printf '  Type [k] to try raw keyboard teleop (Ctrl-C when done),\n'
-  printf '  Type [m] to open interactive room_nav menu (1/2/3/s/f/g:cup/d:cup/q),\n'
-  read -r -p "  or press [Enter] to continue to the Laya + Qwen closed loop: " choice
-  case "${choice:-}" in
-    k|K) "$HERE/drive.sh" || true ;;
-    m|M) "$HERE/drive.sh" nav || true ;;
-  esac
+  while true; do
+    printf '\nOptional manual control check (human keyboard input):\n'
+    printf '  Type [k] to try raw keyboard teleop (Ctrl-C when done),\n'
+    printf '  Type [m] to open interactive room_nav menu (1/2/3/s/f/g:cup/d:cup/q),\n'
+    read -r -p "  or press [Enter] to continue to the Laya + Qwen closed loop: " choice || choice=""
+    case "${choice:-}" in
+      k|K) "$HERE/drive.sh" || true ;;
+      m|M) "$HERE/drive.sh" nav || true ;;
+      *) break ;;
+    esac
+    # Quitting the tool (Ctrl-C for teleop, q/Ctrl-C for the room_nav menu)
+    # lands back on step 4 so the presenter can drive or scan again, or press
+    # Enter to move on to step 5.
+    banner "4/8 — Waypoint Navigation & Geometric Scan (Base + 2-View Living Room)"
+  done
 fi
 
 # --------------------------------------------------------------------------- 4
