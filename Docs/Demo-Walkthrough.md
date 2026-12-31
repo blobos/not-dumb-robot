@@ -14,20 +14,27 @@ something, it says so.
 
 | Mode | Command | For |
 |---|---|---|
-| Guided | `./sim/demo.sh` | A live audience. Prints the human input and expected outcome for each stage, then waits: **[Enter]** runs it, **[s]** skips it, **[q]** quits the demo. |
+| Guided | `./sim/demo.sh` | A live audience. Prints the human input and expected outcome for each stage, then waits: **[Enter]** runs it, **[s]** skips it, **[q]** quits the demo, a **digit 1-7** jumps to that step. |
 | Self-check | `./sim/demo.sh --verify` | Rehearsal and CI. Same stages, no pauses, asserts each expected output and exits non-zero on the first miss. |
 
-At every `-> Press [Enter] to run this step...` prompt in guided mode:
+At every `-> [Enter] run, [s] skip, [q] quit, [1-7] jump, [?] list, [f] flash:`
+prompt in guided mode:
 
 | Key | Effect |
 |---|---|
 | `Enter` | run the stage, exactly as before |
-| `s` | skip the stage body and go on. Prints `[SKIP] 4/8 — <stage>` (never `[PASS]`) and nothing from that stage runs; the closing summary lists what you skipped |
+| `s` | skip the stage body and go on. Prints `[SKIP] 4/7 — <stage>` (never `[PASS]`) and nothing from that stage runs; the closing summary lists what you skipped |
 | `q` | stop the demo here (same as Ctrl-C at the prompt, minus the signal noise) |
-| `Ctrl-C` | also stops the demo, cleanly: `[demo] interrupted at <stage> — stopping the demo.` |
+| `1`-`7` | **jump** to that step now: prints `[JUMP] step 4 -> step 6 (Multi-Turn REPL...)`, skips the rest of the current step, and prints the target's banner on arrival. Jumping **backwards** re-runs the target (a presenter may want to show stage 2's snapshot or stage 3's drive again) |
+| `?` or `l` | list the 7 step titles, so you do not have to memorise the numbers |
+| `f` | run the optional flash pair (the honesty check + the in-container toggle) and come back to the same prompt. Flash is no longer a stage — see the appendix |
+| anything else (`0`, `8`, `12`, `abc`, blank) | prints a hint and re-prompts; the demo stays alive |
+| `Ctrl-C` at the prompt | stops the demo, cleanly: `[demo] interrupted at <stage> — stopping the demo.` (exit 130) |
+| `Ctrl-C` **while a step is running** | cancels **that step only**: interrupts the command, prints `[CANCELLED] 3/7 — <stage> — interrupted; not run to the end, no [PASS].`, runs none of that step's remaining commands, and carries on to the next step. This is not the same as `s`, which skips a step *before* it starts |
 
-`--verify` never prompts, so it never skips: every stage runs and asserts.
-Stage 8 has no prompt of its own, so an `s` at stage 7 skips both.
+`--verify` never prompts, so it never skips and never cancels: every stage runs
+and asserts.
+Stage 7 has no prompt of its own, so an `s` at stage 6 skips both.
 
 With the sim already up, a full `--verify` run took about **10 minutes** on this
 host. The guided mode adds your narration, the pauses, and any optional hands-on
@@ -61,16 +68,20 @@ Optional for the last two stages: a working audio output sink for `--speak`
 ### Rehearsal, on the day
 
 Run the self-check once before anyone is watching. It proves the sim, the
-resolver, the scan path, the gripper and the audio lane in one pass.
+resolver, the scan path and the audio lane in one pass. (It does not exercise
+the grasp executor: grasping is out of the demo on purpose — it teleports the
+base — see "Why grasping is not in the demo".)
 
 ```bash
 ./sim/run.sh gui:=false            # terminal 1, or ./sim/run.sh for a window
 ./sim/demo.sh --verify 2>&1 | tee /tmp/demo_verify.log   # terminal 2
 ```
 
-A good run ends with `ALL DEMO STEPS COMPLETE.` and **18 `[PASS]` lines**. Keep
-the log; if a live stage behaves differently, the log says whether the host or
-the demo changed.
+A good run ends with `DEMO COMPLETE` / `ALL DEMO STEPS COMPLETE.` and **14
+`[PASS]` lines** (down from 18: two flash assertions went with the flash stage,
+and two grasp assertions went with the grasp turns the demo no longer runs).
+Keep the log; if a live stage behaves differently, the log says whether the
+host or the demo changed.
 
 ### Preflight in ten seconds
 
@@ -89,20 +100,60 @@ rather than hanging.
 
 ## The guided walkthrough
 
-Two terminals:
+### The pane set
+
+`./sim/demo.sh` prints this block before step 1, so the operator can see what
+the other terminals are meant to be running:
 
 ```bash
-./sim/run.sh        # terminal 1: the world, leave it running
-./sim/demo.sh       # terminal 2: the tour, press Enter at each stage
+# pane 1 - the world
+./sim/run.sh
+# pane 2 - the demo
+./sim/demo.sh
+# pane 3 - ollama traffic: prompt in, sentence out
+python3 sim/ollama_tee.py                 # prints REQ/RESP bodies, :11435
+ROBOT_LLM_URL=http://127.0.0.1:11435 ./sim/demo.sh
+# pane 4 - ollama service log (access lines + timings; no message content)
+journalctl -u ollama -f
+```
+
+What each pane actually shows, because that is why both are worth listing:
+
+| Pane | Shows | Does not show |
+|---|---|---|
+| 3 - `sim/ollama_tee.py` | the request and response **bodies**: the state summary `loop.reply()` sent, and the one sentence Qwen returned | nothing else of the demo; it is an HTTP tee on `:11435` forwarding to `:11434` |
+| 4 - `journalctl -u ollama -f` | ollama's own service/access lines and timings (`[GIN] 200 \| 834us \| POST "/api/chat"`, runner start-up) | **no prompt or reply text** - it never has the message content |
+
+`sim/ollama_tee.py` ships in the repo (stdlib only, no dependencies). Run the
+demo with `ROBOT_LLM_URL=http://127.0.0.1:11435` (or export it in the pane) for
+the tee to see the traffic. On this host ollama runs as a systemd service
+(`/usr/local/bin/ollama serve`, pid 3447), which is why pane 4 is a
+`journalctl -u ollama -f` and not a terminal where you started it.
+
+**Cold loads and the timeout.** `ROBOT_LLM_TIMEOUT` defaults to 30 s
+(`sim/nav/llm.py`). A cold large-model load can exceed that, and then you see a
+request in the tee with no reply. Raise it for the demo
+(`ROBOT_LLM_TIMEOUT=120`) or keep the default `qwen3:1.7b`, which answers in
+about 1.1 s cold on this host. `ROBOT_LLM=0` turns the lane off (template
+reply); `ROBOT_LLM_MODEL` picks another model. The demo itself adds no new knob.
+
+### Running the tour
+
+```bash
+./sim/run.sh        # pane 1: the world, leave it running
+./sim/demo.sh       # pane 2: the tour, press Enter at each stage
 ```
 
 Each stage prints `HUMAN INPUT` and `EXPECTED OUTCOME` first. Read the expected
 outcome to yourself, press Enter, then narrate what appeared. If a stage is slow, broken
-or not this audience's, press `s` instead: it prints `[SKIP] 4/8 — <stage>`, runs
-nothing from that stage, and carries on. `q` or Ctrl-C stops the demo. The quotes below
-are from the verified run, not from the script's intentions.
+or not this audience's, press `s` instead: it prints `[SKIP] 4/7 — <stage>`, runs
+nothing from that stage, and carries on. `q` or Ctrl-C at the prompt stops the
+demo. A digit (`1`-`7`) jumps to that step; `?` lists the titles; `f` runs the
+optional flash pair. Ctrl-C while a step is actually **running** cancels that
+step only (see "Cancelling a step that is already running" below). The quotes
+below are from the verified run, not from the script's intentions.
 
-### Stage 1 of 8 — Preflight, camera geometry, action vocabulary
+### Stage 1 of 7 — Preflight, camera geometry, action vocabulary
 
 **Shows:** the sim is live, the camera can see whole surfaces from every
 waypoint, and the policy's action list is fixed at eight.
@@ -120,7 +171,7 @@ waypoint, and the policy's action list is fixed at eight.
 picks one of these eight and cannot return a ninth, so it cannot invent an
 action this robot has no executor for."
 
-### Stage 2 of 8 — Live snapshot, palette labels, YOLO gate
+### Stage 2 of 7 — Live snapshot, palette labels, YOLO gate
 
 **Shows:** vision without moving the robot, an ad-hoc label added to the colour
 palette, and a detector that refuses instead of faking an empty room.
@@ -142,34 +193,13 @@ The YOLO attempt prints:
 backend 'yolo' unavailable: ultralytics is not installed; train/download a model or use the palette backend (pip install ultralytics)
 ```
 
-**Say:** "The colour lane ships. The YOLO lane is installed on the host but not
-in this container, so here it refuses rather than returning an empty room that
-would read as 'nothing is there'." A trained model now exists on the host
-(measured 2026-12-31; see `sim/README.md`), but it is opt-in and needs to run
-where ultralytics is installed. If someone asks about the stock COCO weights:
-they call the apple a sports ball, which is why the setup script's honest limit
-says installing ultralytics only proves the lane loads.
+**Say:** "The colour lane ships. The YOLO lane is installed on the host but was
+never trained, so it refuses rather than returning an empty room that would read
+as 'nothing is there'." If someone asks about the stock COCO weights: they call
+the apple a sports ball, which is why the setup script's honest limit says
+installing ultralytics only proves the lane loads.
 
-### Stage 3 of 8 — Flash
-
-**Shows:** the service path works; the light itself does not change pixels in
-this sim.
-
-**What appears:**
-
-```
-sim flash reaches pixels: no (Gazebo Fortress 6.18 - see flash.py docstring)
-flash on: ok
-```
-
-**Say:** "The call succeeds and is wired to the world's light service. Gazebo
-Fortress clamps ambient light here, so the pixels do not move; the script
-reports that rather than claiming a flash photo. The robot's actual hardware
-light is a chassis indicator LED on a different path (`flash.py --led`,
-publishing on `/ros_robot_controller/set_led`), and that is a status light, not
-an illuminator."
-
-### Stage 4 of 8 — Waypoint navigation and scans
+### Stage 3 of 7 — Waypoint navigation and scans
 
 **Shows:** driving to a named room and verifying what is there, twice in the
 living room because the couch and the TV face opposite ways.
@@ -188,35 +218,30 @@ see exactly that on the TV scan: verification finds the stand's window, while
 discovery lists only the TV. Do not paper over it; it is the same distinction
 the proposal draws between verifying a scan and discovering objects.
 
-If someone asks **which detector this is: neither lane is YOLO.** The `OK`/`MISS`
-lines are colour at a projected position (`detect.verify_frame`), and the
-`- apple, left, upper, 75% confident` list is palette segmentation
-(`classify.py`, via `ROBOT_DETECTOR_BACKEND`, default `palette`). Both are
-colour. `cup or fork or plate` is honesty about palette colours 25 LAB apart,
-not a guess, and "75% confident" is colour agreement, not a model probability.
-A trained YOLO model exists now but is opt-in and host-only; the full
-explanation is `sim/README.md` § "How a stage-4 scan actually detects objects
-(it is not YOLO)".
-
 The stage then offers two optional hands-on checks: `k` for raw keyboard
 teleop, `m` for the room menu (`1` base, `2` kitchen, `3` living, `s` scan,
-`f` flash, `g:cup` / `d:cup`, `q` quit). Skip them on a tight schedule: press
-Enter at that prompt to go straight on to Stage 5.
+`f` flash, `q` quit). Skip them on a tight schedule: press Enter at that prompt
+to go straight on to Stage 4.
 
-Skipping the **whole** stage is the `s` key at the Stage 4 prompt, before any of
-it runs: `[SKIP] 4/8 — Waypoint Navigation & Geometric Scan (Base + 2-View
+The room menu itself can still take `g:<object>`/`d:<object>` (that is
+`./sim/drive.sh nav`, the tool, not the demo) — but **do not use them during the
+demo**: grasping teleports the robot (see "Why grasping is not in the demo"
+below), and the demo prompt no longer advertises those keys.
+
+Skipping the **whole** stage is the `s` key at the Stage 3 prompt, before any of
+it runs: `[SKIP] 3/7 — Waypoint Navigation & Geometric Scan (Base + 2-View
 Living Room)` appears, neither drive runs, and the teleop / room-menu sub-prompts
 are skipped too. On a tight schedule that is the one to press, not the Enter at
 the sub-prompt below.
 
 Quitting either tool — Ctrl-C for teleop, `q` or Ctrl-C for the room menu —
-returns you to the Stage 4 prompt rather than advancing, so you can drive or
-scan again, or press Enter to continue to Stage 5. Those two tools own the
+returns you to the Stage 3 prompt rather than advancing, so you can drive or
+scan again, or press Enter to continue to Stage 4. Those two tools own the
 terminal while they run, so Ctrl-C there belongs to the tool, not the demo.
-Nothing in Stage 4 is re-run when you come back; only the banner and the prompt
+Nothing in Stage 3 is re-run when you come back; only the banner and the prompt
 are reprinted.
 
-### Stage 5 of 8 — One-shot natural language
+### Stage 4 of 7 — One-shot natural language
 
 **Shows:** four intents end to end, each in a fresh `ask.sh` invocation with no
 prior state.
@@ -236,74 +261,63 @@ CV writes a fresh state, Qwen words it."
 If the Qwen sentence is terse — the verified run returned the fragment
 `Centre: cup; left: cup; centre: apple; right: cup` — say that too: the prose
 lane is a 1.7B model, the state is what is authoritative, and the deterministic
-template carries the turn when the model is unavailable. Stage 6 shows that
+template carries the turn when the model is unavailable. Stage 5 shows that
 template.
 
-### Stage 6 of 8 — Multi-turn REPL, pickup and drop
+### Stage 5 of 7 — Multi-turn REPL, navigate and report
 
-**Shows:** state carried across turns and two honest refusals. The script runs
-this session with `ROBOT_LLM=0` so the template prose is visible.
-
-> **Honesty note (chair exclusion).** The grasp stance solver is now
-> furniture-aware: `required_stance` asks `scene.furniture_blockers` whether
-> the base footprint would overlap any static furniture (table, both chairs,
-> couch, TV stand, console, wall ring). The cup at `(-4.62, 0.42)` can only be
-> reached from a stance inside `chair_a` (the old `(-4.62, 0.9, -90.0)` was a
-> complete footprint overlap with the seat), so the pickup is **refused**, not
-> performed. Before this fix the pendant picked the cup up while the base was
-> teleported inside the chair. The verified-pick turn is the console mug at
-> the base stop (clear stance `(0.85, 1.3, 90.0)`), not the kitchen cup.
-> `sim/demo.sh` and the section below say so plainly rather than claiming a
-> pass the executor cannot honestly give.
+**Shows:** state carried across turns, and the deterministic template reply when
+the prose lane is off. The script runs this session with `ROBOT_LLM=0` so the
+template prose is visible.
 
 ```
 you> go to the kitchen
 you> tell me what the camera saw
-you> pick up the apple
-you> go to the kitchen
-you> pick up the cup
-you> drop the cup
 ```
 
-The replies this script now produces (re-derived from the stance solver and
-`loop.reply()`; the positions carry the live float noise of the pose topic, so
-the exact decimals vary run to run):
+The replies (from a verified run — the wording follows the fresh state):
 
 ```
 I found plate, fork and apple in the kitchen - which one did you mean?
 In the kitchen: centre (cup or fork or plate), left (cup or fork or plate), centre apple, right (cup or fork or plate).
-I tried to pick up the apple but the grasp failed (grasp failed: no furniture-clear stance reaches apple at (-4.62, -0.14, 0.3249999991180088) (blocked by dining_table, chair_b)).
-I found fork, plate and apple in the kitchen - which one did you mean?
-I tried to pick up the cup but the grasp failed (grasp failed: no furniture-clear stance reaches cup at (-4.62, 0.42, 0.3199999991180088) (blocked by chair_a, dining_table)).
-I dropped the cup.
 ```
 
 **Say:** "The kitchen has several things in view, so the follow-up rule names
 them instead of guessing — that fires more often than the proposal assumed,
-because the grey cup, fork and plate are one family to the colour detector. Two
-of the four kitchen items are refused, and the refusal names the blocker. The
-apple is mid-table: `chair_b` and the table slab leave no clear stance. The cup
-is no longer reachable either: the only stances that reach it sit inside
-`chair_a`, and the executor will not teleport the base into a chair — the old
-behaviour put the robot inside the seat while claiming a verified pick. The
-grasp that does verify is the console mug at the base stop, held by an attach
-lock and reported as 'attach lock', not 'friction'. The drop turn still runs
-after the refused pickup: nothing was held, the gripper opens in free space,
-and the reply reports the cup stayed put."
+because the grey cup, fork and plate are one family to the colour detector. The
+second turn is a report: it re-reads the state the first turn's scan produced and
+moves nothing."
 
-After the REPL, `demo.sh` re-syncs the Gazebo pose to `/odom`. Grasping
-teleports the base without turning the wheels, so without the resync a following
-drive would be offset. If you skip the script and drive by hand afterwards,
-expect that offset; the clean fix is a sim restart.
+#### Why grasping is not in the demo
+
+There is no `pick up` / `drop` turn in the scripted session, and no `g:`/`d:` key
+on any demo prompt — on purpose. Grasping is the one thing in this project that
+moves the robot with Gazebo's `set_pose`, and the presenter saw it: the base
+*teleports* to the grasp stance (`grasp.py:236` `robot.teleport(*stance)`), the
+attach lock re-poses the held object by `set_pose` on every arm move, and the
+drop teleports the base again to a safe pose before opening the gripper
+(`grasp.py:300-305`, `_DROP_SAFE_POSE`). None of that is the arm holding
+something; it is a sequence of jumps.
+
+The honest reason is in `sim/README.md`: **friction does not hold tabletop
+objects on this stack** (closed fingertips sit at z≈0.385, above a cup's centre
+0.32 and top 0.36, so the friction lift it tries first fails), and the verified
+route is the attach lock — a labelled lock that re-poses the object by
+`set_pose`. The executor still exists and its tests still pass (`grasp.py`,
+`test_grasp.py`, `test_execute.py`); it is simply not demonstrated. The
+`./sim/drive.sh nav` menu can still take `g:<object>`/`d:<object>` if someone
+wants to see it and accepts the teleport.
+
+#### Interrupting the REPL (and leaving it)
 
 **Leaving the live REPL (the `[y/N]` prompt after the scripted session) is safe
 now.** The `you>` prompt itself says how: `you> (blank line, Ctrl-D or Ctrl-C
 leaves)`. All three end the REPL and nothing else — the demo prints
-`[repl closed — back to the demo]` and goes on to Stage 7. The reason it used to
+`[repl closed — back to the demo]` and goes on to Stage 6. The reason it used to
 kill the demo was a process-group problem, not a `loop.py` bug: the terminal
 sends SIGINT to the whole foreground group, so the demo's shell received it too.
-`demo.sh` now installs a SIGINT trap that treats Ctrl-C as "the child owns the
-terminal, carry on" while the REPL, the Stage 4 tools or the guided voice prompt
+`demo.sh` installs a SIGINT trap that treats Ctrl-C as "the child owns the
+terminal, carry on" while the REPL, the Stage 3 tools or the guided voice prompt
 are running (`CHILD_RUNNING=1` in the script), and as a clean `[demo]
 interrupted at <stage> — stopping the demo.` / exit 130 at its own prompts.
 Ctrl-C in the middle of a turn is handled too: the turn is dropped with
@@ -315,7 +329,19 @@ One visible side effect: while a child owns the terminal, Ctrl-C also prints
 line is the trap noticing the signal, not a failure — the tool's own output and
 the demo carry on.
 
-### Stage 7 of 8 — Speech out and speech in
+#### Cancelling a step that is already running
+
+`s` skips a step *before* it starts. Ctrl-C while a step's command is running is
+different: it cancels **that step only**. Each stage command runs in its own
+process group (`run_step` in `demo.sh`, `set -m`), so one `kill -INT -$PGID`
+reaches the command and its children (the `docker exec`, the container-side
+python) and nothing else. The step prints
+`[CANCELLED] 3/7 — <stage> — interrupted; not run to the end, no [PASS].`, none of
+that step's remaining commands run, and the demo goes on to the next step. A
+cancelled step is not listed as skipped in the closing summary, because it was
+not a skip.
+
+### Stage 6 of 7 — Speech out and speech in
 
 **Shows:** Piper speaks a sentence, Whisper transcribes it, and nothing executes
 until a human confirms.
@@ -329,7 +355,7 @@ reply when a sink is available.
 transcript is re-asked, never executed. TTS fails soft: if there is no speaker,
 the printed sentence is still the answer."
 
-### Stage 8 of 8 — Optional live microphone
+### Stage 7 of 7 — Optional live microphone
 
 **Shows:** the real `arecord` capture path, if a person and a microphone are
 available.
@@ -359,31 +385,25 @@ improvising under pressure.
 | inspect | `look at the kitchen table`, `check the table`, `inspect the kitchen`, `look at the couch`, `check the living room`, `scan the living room` |
 | navigate | `go to the kitchen`, `drive to the living room`, `go to base`, `drive to base` |
 | report | `tell me what the camera saw` |
-| pickup | `pick up the cup`, `grab the cup`, `pick up the apple` |
-| drop | `drop the cup`, `put down the cup` |
+| pickup *(not in the demo)* | `pick up the cup`, `grab the cup`, `pick up the apple` |
+| drop *(not in the demo)* | `drop the cup`, `put down the cup` |
 | chat | `hello, how are you?` |
 | ask_clarification | `what is cooking?` |
 | stop | `stop right now` |
-| self-location (`report`, terminal) | `where are you?`, `where are you right now?` - says the robot has no pose and names the last scanned room, if any; no drive, no scan |
 
-Three rules keep a live demo out of trouble:
+Two rules keep a live demo out of trouble:
 
-1. **Pickup and drop need a scan first in the same session.** The object slot is
-   filled from the prior state's labels, and a one-shot `ask.sh` starts with no
-   state. In the REPL: scan, then grasp. The 94-utterance measurement also says
-   one sentence in four is still wrong — most of those are abstentions, not
-   wrong actions.
+1. **Pickup and drop are not in the demo, and the keys are not offered.** They
+   need a scan first in the same session (the object slot is filled from the
+   prior state's labels, and a one-shot `ask.sh` starts with no state) — and
+   more importantly a grasp teleports the base (see "Why grasping is not in the
+   demo"). The 94-utterance measurement also says one sentence in four is still
+   wrong — most of those are abstentions, not wrong actions.
 2. **Some near-misses land elsewhere.** `look at the living room` asks for
    clarification, `go back to base` resolves to stop, and
    `go to the base station` asks for clarification. `go to base` works. If a
    sentence lands oddly, that is the measured 73.4% resolver in public: say so
    and rephrase.
-3. **"Where are you?" has no honest answer beyond what was scanned.** The
-   robot's state has no pose (see "What not to claim"), so the question is
-   short-circuited to a plain statement of that limit - naming the room of the
-   last scan when there is one - instead of a drive. It used to resolve to
-   `inspect`, living room, and die into `I could not get a fresh look` when
-   the sim was down; do not demo it as a robot that knows where it is.
 
 ## If something goes wrong
 
@@ -392,19 +412,20 @@ Three rules keep a live demo out of trouble:
 | `container ... is not running` | Docker or the container is down | start Docker, then the container; the sim cannot run without it |
 | `the sim is not publishing /depth_cam/depth_cam yet` | Gazebo still starting, or the launch died | wait a minute; if it persists, Ctrl-C `run.sh` and start it again |
 | No Gazebo window | GNOME put it behind everything | `python3 sim/raise_window.py`, `Super`+`Tab`, or run `gui:=false` (everything but the picture still works) |
-| `I could not get a fresh look from the robot (...)` | an executed turn produced no state | the bracketed text is the executor's own reason (`sim not running ...`, a scan timeout, a failed `room_nav.py`); a dead sim used to read like a vision failure, so fix what it names first |
+| `I could not get a fresh look...` | an executed turn produced no state | read the container log; often the sim died or the scan timed out (`execute.run` prints the reason) |
 | Qwen reply is a fragment or echoes the state | 1.7B prose lane | expected; the template fallback is load-bearing. `ROBOT_LLM=0` shows the deterministic sentence |
 | No voice, only text | no audio sink or venv | `--speak` fails soft by design; the printed reply is the answer |
 | Whisper hears the wrong thing | mic device/level | `arecord -l`, set `ROBOT_STT_DEVICE`, re-run; the transcript is shown and gated, so nothing wrong executes |
 | Verification says 4/4 but the state says a thing is not seen | discovery is unsupervised and missed it | do not claim discovery found it; the state is prompting a closer look, and the report explains the split |
-| Apple or cup grasp refused | by design: no furniture-clear stance (the chairs and the table leave no free footprint) | the refusal names the blocker (`(blocked by chair_a, dining_table)`), never a teleport into furniture; the verified pick is the console mug at the base stop |
+| Grasp asked for in the demo | not offered: no `pick up`/`drop` turn, no `g:`/`d:` key on any demo prompt | the executor exists (`grasp.py`) but teleports the base; use `./sim/drive.sh nav` and `g:<obj>` only if you accept that, off-demo |
 
 ## Reset between rehearsals
 
 - **Fresh world:** Ctrl-C `run.sh` and start it again. Dynamic objects return to
   their spawn poses and the robot returns to spawn.
-- **Pose after a grasp:** `demo.sh` re-syncs Gazebo to `/odom` after the REPL.
-  A hand-driven grasp in the room menu does not; restart the sim to be clean.
+- **Pose after a grasp:** nothing in the demo teleports any more — the resync
+  block is gone along with the grasp turns. A hand-driven `g:`/`d:` in the room
+  menu still teleports the base; restart the sim to be clean.
 - **State files:** each scan overwrites `captures/state_<stop>.json` in the
   container. There is no history by design.
 - **Emergency stop of the sim** (from `Docs/Hardware-Runbook.md`):
@@ -416,14 +437,9 @@ Say these plainly if asked; they are measured, not hedged.
 
 - The resolver is **73.4%** on the frozen set and on the holdout. inspect vs
   navigate is **70.8%** frozen, 87.5% holdout, with zero direct swaps.
-- **The demo's scans are not YOLO.** Stage 4 uses palette segmentation for
-  discovery and projected-position colour for `OK`/`MISS` verification. A YOLO
-  model was trained on 2026-12-31 (60 epochs, mAP50 1.00 on 16 val frames) and
-  names the grey kitchen objects individually (46/47 vs 0/47 for colour), but
-  its weights are gitignored and it runs only on the host, not in the container.
-  It also mislabelled the couch dog as `cushion` and reported the TV stand
-  twice. Colour matching ships and stays the default. Stock COCO weights still
-  call the apple a sports ball.
+- **YOLO is not trained.** No weights exist for this scene. Stock COCO weights
+  call the apple a sports ball. Colour matching ships in its place and merges
+  the grey cup, fork and plate into one family.
 - **Nothing has run on a physical robot.** Three defects block it: H-1 (the
   liveness check greps for the sim's camera topic), H-4 (`/odom` is ground
   truth here, wheel integration on a robot), H-5 (`execute.run()` only knows
@@ -432,17 +448,6 @@ Say these plainly if asked; they are measured, not hedged.
   talking into the mic is not.
 - Pose in the sim is ground truth from `/odom`; there is no SLAM and no map
   beyond the four waypoints.
-- **The robot has no self-location in its state.** No pose, no x/y, no yaw,
-  no SLAM; `state.py` builds only `room`, objects and a summary, and `room` is
-  just the waypoint the last scan was taken at (`None` on a turn that did not
-  scan). So "where are you" cannot be answered from what the robot knows. Ask
-  it and it says so plainly - naming the last scanned room when it has one -
-  and it does not drive anywhere to look; it will not invent a position.
-- The drive path is guarded by the lidar on `/scan`, which is one horizontal
-  plane 0.157 m above the floor: it stops for what crosses that plane (walls,
-  chair legs, table legs, the couch base) and cannot see a chair seat at
-  0.16-0.20 m or the table top at 0.24-0.28 m. It is a leg-level stop, not
-  collision avoidance; see `Docs/Hardware-Runbook.md` 1.7.
 
 ## Cheat sheet
 
@@ -450,7 +455,11 @@ Say these plainly if asked; they are measured, not hedged.
 |---|---|
 | `./sim/run.sh` / `./sim/run.sh gui:=false` | start the world, with or without a window |
 | `./sim/demo.sh` / `./sim/demo.sh --verify` | guided tour / asserted self-check |
-| guided prompt: `Enter` / `s` / `q` | run the stage / skip it (`[SKIP] n/8 — ...`) / quit the demo |
+| `python3 sim/ollama_tee.py` + `ROBOT_LLM_URL=http://127.0.0.1:11435 ./sim/demo.sh` | pane 3: the prompt (state summary) and the one sentence Qwen returned |
+| `journalctl -u ollama -f` | pane 4: ollama access lines + timings only, no message content |
+| guided prompt: `Enter` / `s` / `q` | run the stage / skip it (`[SKIP] n/7 — ...`) / quit the demo |
+| guided prompt: `1`-`7` / `?` / `f` | jump to that step (`[JUMP]`) / list the 7 titles / run the optional flash pair |
+| guided prompt: `Ctrl-C` while a step runs | cancel that step only (`[CANCELLED] n/7 — ...`, no `[PASS]`), demo carries on |
 | `./sim/ask.sh "sentence"` | one turn, no REPL |
 | `./sim/ask.sh` | REPL; keeps state across turns. Leave with a blank line, Ctrl-D or Ctrl-C |
 | `./sim/ask.sh --wav clip.wav --speak` | transcribe a file, confirm, answer aloud |
@@ -459,6 +468,37 @@ Say these plainly if asked; they are measured, not hedged.
 | `./sim/drive.sh nav 1` / `2` / `3` | drive and scan base / kitchen / living |
 | `python3 sim/nav/geometry.py` | re-check the camera can see each surface |
 | `./sim/install.sh` | re-copy the scene and nav code into the container |
+
+## Appendix: Flash (optional, not a stage)
+
+Flash is no longer a stage of the default run. Press `f` at any prompt (or run
+`./sim/drive.sh nav f`, or `python3 sim/nav/flash.py check`) to see it on
+request. It is off the happy path because the honest answer is a limitation, not
+a feature.
+
+**Shows:** the service path works; the light itself does not change pixels in
+this sim.
+
+**What appears:**
+
+```
+sim flash reaches pixels: no (Gazebo Fortress 6.18 - see flash.py docstring)
+flash on: ok
+```
+
+**Say:** "The call succeeds and is wired to the world's light service. Gazebo
+Fortress clamps ambient light here, so the pixels do not move; the script
+reports that rather than claiming a flash photo. The robot's actual hardware
+light is a chassis indicator LED on a different path (`flash.py --led`,
+publishing on `/ros_robot_controller/set_led`), and that is a status light, not
+an illuminator."
+
+That limitation was moved out of the stage list, not fixed: `sim flash reaches
+pixels: no` still holds on Gazebo Fortress 6.18 (ambient `<ambient>` is 1.0 1.1
+1.0, and a runtime `light_config` light is accepted but does not change the
+rendered frame). `sim/nav/flash.py`, `drive.sh nav f` and the room menu's `f`
+all still work; `--verify` no longer asserts either flash line, which is why its
+`[PASS]` count is 14 and not 16.
 
 For the measurement behind any claim above, `sim/README.md` carries the limits
 per layer, `Docs/Technical-Report.md` carries the evidence, and

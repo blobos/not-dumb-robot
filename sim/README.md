@@ -30,18 +30,35 @@ robot is in frame as soon as the world loads.
 
 ### One-command demo
 
-With the sim already up, `./sim/demo.sh` walks every lane in eight stages and
+With the sim already up, `./sim/demo.sh` walks every lane in seven stages and
 pauses for human input at each one: **[Enter]** runs the stage, **[s]** skips it
-and carries on (printing `[SKIP] 4/8 — <stage>` instead of running anything from
-it; the closing summary lists what was skipped), and **[q]** quits the demo.
+and carries on (printing `[SKIP] 4/7 — <stage>` instead of running anything from
+it; the closing summary lists what was skipped), **[q]** quits the demo, a
+**digit 1-7** jumps to that step now (`[JUMP] step A -> step B`, then the
+target's banner; jumping backwards re-runs the target on purpose), **[?]** or
+**[l]** lists the seven titles, and **[f]** runs the optional flash pair.
+Ctrl-C while a step is already running cancels **that step only** —
+`[CANCELLED] n/7 — <stage>`, no `[PASS]`, and the demo goes on to the next step
+(each stage command runs in its own process group, `run_step`/`set -m` in
+`demo.sh`). Ctrl-C at a prompt stops the demo (exit 130).
 `./sim/demo.sh --verify` runs the same stages without pauses and asserts each
-expected output, exiting non-zero on the first miss; it never prompts and never
-skips. The stages cover preflight and camera geometry, an ad-hoc snapshot
-with custom palette labels (plus the honest YOLO "unavailable" gate), flash,
-waypoint navigation and scans, the closed loop's clarification/chat/inspect/
-stop turns, a six-turn REPL that exercises pickup and drop, and a Piper →
+expected output, exiting non-zero on the first miss; it never prompts, never
+skips and never cancels. The stages cover preflight and camera geometry, an
+ad-hoc snapshot with custom palette labels (plus the honest YOLO "unavailable"
+gate), waypoint navigation and scans, the closed loop's clarification/chat/
+inspect/stop turns, a two-turn REPL that navigates and reports, and a Piper →
 Whisper round trip. The live-microphone stage only runs interactively; it is
 skipped under `--verify`, since it needs a person speaking.
+
+**No grasping, no teleport.** The old pickup/drop turns are gone: grasping is
+the one thing here that moves the robot with `set_pose` (the base is teleported
+to the grasp stance, `grasp.py:236`, and the attach lock re-poses the object on
+every arm move) and friction does not hold objects on this stack (see the Grasp
+section below). `grasp.py` and its tests are untouched; it is just not
+demonstrated. **Flash is not a stage any more** either — it moved to the `f`
+prompt key (still `sim/nav/flash.py`, `drive.sh nav f`), because the honest
+result is that the sim flash does not reach pixels (see the Flash section).
+A run is now **14 `[PASS]` lines** under `--verify` (was 18).
 
 `Docs/Demo-Walkthrough.md` is the presenter's script for that demo: what to say
 at each stage, the output to expect, verified example sentences for free-form
@@ -1046,6 +1063,8 @@ it is.
 ```bash
 python3 -m pytest sim/nav/test_loop.py -q   # 24 tests, fakes only, no sim
 python3 -m pytest sim/nav/test_repl.py -q   # REPL prompt / Ctrl-C handling
+python3 -m pytest sim/nav/test_demo_script.py -q  # static guards on demo.sh:
+#   no teleport/set_pose, no grasp turn/token, seven steps, 14 [PASS], pane keys
 python3 -m pytest sim/nav/test_llm.py -q    # prose lane, fake transport
 python3 -m pytest sim/nav/test_audio.py -q  # speech lanes, fakes only
 ```
@@ -1194,8 +1213,23 @@ missing case  : "I see an apple and a cup in the center of the kitchen."
 |---|---|---|
 | `ROBOT_LLM` | on | `0`/`false`/`no`/`off` disables the lane outright (no socket opened) |
 | `ROBOT_LLM_MODEL` | `qwen3:1.7b` | Override the model name without touching code (e.g. `qwen3.6:27b`, at the GPU cost in the note above) |
-| `ROBOT_LLM_URL` | `http://127.0.0.1:11434` | ollama base URL |
-| `ROBOT_LLM_TIMEOUT` | `30` | Hard per-call timeout, seconds |
+| `ROBOT_LLM_URL` | `http://127.0.0.1:11434` | ollama base URL. Point it at `sim/ollama_tee.py` (`http://127.0.0.1:11435`) to see the prompt and reply bodies |
+| `ROBOT_LLM_TIMEOUT` | `30` | Hard per-call timeout, seconds. A cold large-model load can exceed it — raise it (`ROBOT_LLM_TIMEOUT=120`) or you see a request in the tee with no reply |
+
+To watch the prose lane up close, put `sim/ollama_tee.py` between the loop and
+ollama. It is a stdlib-only local proxy: it prints the request body (the state
+summary `loop.reply()` sent) and the response body (the one sentence Qwen
+returned), and forwards the same bytes to ollama:
+
+```bash
+python3 sim/ollama_tee.py                             # listens on 127.0.0.1:11435
+ROBOT_LLM_URL=http://127.0.0.1:11435 ./sim/demo.sh    # or ./sim/ask.sh ...
+```
+
+`journalctl -u ollama -f` is the other half of the pair and shows the opposite
+thing: ollama's own service/access lines and timings (`[GIN] 200 | 834us |
+POST "/api/chat"`, runner start-up) and **no prompt or reply text**.
+`OLLAMA_TEE_PORT` / `OLLAMA_TEE_UPSTREAM` override the listen port and upstream.
 
 **Default chosen: use it if reachable, else template.** The lane is on
 unless `ROBOT_LLM=0`, because the template fallback makes "on" safe:
