@@ -1418,6 +1418,7 @@ override; unset, everything is the sim.
 | depth topic | `ROBOT_DEPTH_TOPIC` | (none; the sim stream is rgb8) | `/depth_cam/depth/image_raw` |
 | camera model | `ROBOT_CAM_HEIGHT_M`, `ROBOT_CAM_PITCH_DOWN_DEG`, `ROBOT_CAM_FORWARD_M`, `ROBOT_CAM_WIDTH`, `ROBOT_CAM_HEIGHT_PX`, `ROBOT_CAM_HFOV_DEG` | 0.450 m, 18.5 deg, 0.256 m, 640, 400, 60 deg | measure them |
 | palette | `ROBOT_PALETTE` (JSON file) | built-in `detect.PALETTE` | a recalibration, if one is enough |
+| lidar topic | `ROBOT_SCAN_TOPIC` | `/scan` | measure it: `ros2 topic list \| grep -i scan` (never measured on the HiWonder stack) |
 
 ```bash
 # What a hardware run actually looks like, on the robot:
@@ -1498,6 +1499,25 @@ Practical differences from the sim:
   the target heading at each stop, so small drift is absorbed, but a long
   real-world run wants wheel odometry calibrated or Nav2 behind the same
   waypoints.
+* **The lidar guard is a leg-level stop, not collision avoidance.**
+  `room_nav.py` subscribes to `/scan` and asks `sim/nav/lidar.py` before every
+  control iteration whether the sector it is about to move into is clear. The
+  beam is a single horizontal plane **0.157 m** above the floor (URDF:
+  `base_footprint` -> `base_link` 0.1161 m -> `lidar_link` 0.0405 m), so it
+  sees walls, chair legs, table legs, the couch base and `tv_stand`, and
+  **cannot see the dining-table top (0.24-0.28 m), chair seats (0.16-0.20 m),
+  the couch seat (0.16-0.22 m) or the TV (0.22-0.42 m)**. Clearance is 0.35 m
+  from the base centre (`grasp.ROBOT_HALF` 0.20 m + 0.15 m margin), measured
+  from the base centre rather than the sensor, which sits 0.090 m ahead of it.
+  The sector follows the commanded `(vx, vy)`, not the heading, because the
+  base is mecanum. A bearing outside the +/-83.8 deg sweep (a pure strafe) is
+  reported as `uncovered` and driven anyway - a single-plane lidar cannot see
+  behind itself, and refusing every strafe would fail every living-room leg.
+  Refusals print `lidar guard refused to ...`, so a short stop is never
+  silent. Four stops test the evidence: base 2/2, living couch 4/4, living TV
+  4/4, kitchen 4/4, with no refusal on any demo leg.
+  What it is not: no costmap, no Nav2, no planning around an obstacle, and no
+  protection at a height the beam does not cross.
 
 ## Gotchas
 

@@ -51,6 +51,7 @@ import detect as colour  # noqa: E402   (waypoint verification: colour, by desig
 import detector  # noqa: E402          (discovery backends: palette | yolo)
 import flash  # noqa: E402
 import geometry  # noqa: E402          (camera model, overridable at runtime)
+import lidar  # noqa: E402             (obstacle guard: the beam is one plane)
 import state as world_state  # noqa: E402
 import waypoints as wp  # noqa: E402
 
@@ -60,7 +61,7 @@ from geometry_msgs.msg import Twist
 from nav_msgs.msg import Odometry
 from PIL import Image as PILImage
 from rclpy.node import Node
-from sensor_msgs.msg import Image, JointState
+from sensor_msgs.msg import Image, JointState, LaserScan
 from std_msgs.msg import String
 from trajectory_msgs.msg import JointTrajectory, JointTrajectoryPoint
 
@@ -102,6 +103,22 @@ def _stdin_is_tty(stream=None):
 def yaw_of(q):
     return math.atan2(2.0 * (q.w * q.z + q.x * q.y),
                       1.0 - 2.0 * (q.y * q.y + q.z * q.z))
+
+
+def stamp_s(msg):
+    """Header stamp of *msg* in seconds, or None when it carries none.
+
+    Stamp 0 is ROS's "unset", so it reads as "no age" rather than as 1970 -
+    which is what makes ``lidar.check_drive`` report a scan with no stamp as
+    stale instead of trusting it.
+    """
+    header = getattr(msg, 'header', None)
+    stamp = getattr(header, 'stamp', None)
+    if stamp is None:
+        return None
+    secs = (float(getattr(stamp, 'sec', 0))
+            + float(getattr(stamp, 'nanosec', 0)) * 1e-9)
+    return secs or None
 
 
 class RoomNav(Node):
@@ -154,6 +171,25 @@ class RoomNav(Node):
                                        int(model['width']), int(model['height'])))
         self.request_sub = self.create_subscription(
             String, '/room_nav/request', self._on_request, 10)
+        # Lidar: the sim publishes the gpu_lidar on /scan (urdf/lidar.gazebo.xacro
+        # -> launch/ros_ign_bridge.launch.py). Nothing read it before this, so
+        # drive_to/turn_to drove blind. The topic is resolved through lidar.py
+        # for the same reason the camera topic goes through camera.py - one
+        # place names the sim side, ROBOT_SCAN_TOPIC overrides it - and it is
+        # logged unconditionally so a hardware log names what was subscribed.
+        self.scan_topic = lidar.scan_topic()
+        self.laser = None
+        self.scan_stamp = None
+        self._sim_now = None      # newest Gazebo stamp seen (odom or scan)
+        self.create_subscription(LaserScan, self.scan_topic, self._on_scan, 10)
+        print('room_nav: lidar topic %s (beam plane %.3f m up, clearance %.2f m, '
+              'sector +/-%.0f deg)'
+              % (self.scan_topic, lidar.BEAM_HEIGHT_M, lidar.CLEARANCE_M,
+                 math.degrees(lidar.SECTOR_HALF_RAD)))
+        # One refusal line per refused leg (printed and logged, never one per
+        # control iteration), so a drive that stops short leaves a trace even
+        # when stdout is a capture file.
+        self.guard_refusals = []
         self.pose = None
         self.img = None
         self.flash_on = False
@@ -189,6 +225,20 @@ class RoomNav(Node):
     def _on_odom(self, msg):
         p = msg.pose.pose.position
         self.pose = (p.x, p.y, yaw_of(msg.pose.pose.orientation))
+        # /odom is the sim-clock reference for the lidar guard: it is the higher
+        # rate of the two Gazebo-stamped streams (50 Hz vs the scan's 10 Hz), so
+        # "how old is the newest scan" is measured against it. Both come from
+        # the same clock, so the difference is a sim-time age - which is the
+        # only honest window here (see RoomNav.scan_age).
+        st = stamp_s(msg)
+        if st is not None and (self._sim_now is None or st > self._sim_now):
+            self._sim_now = st
+
+    def _on_scan(self, msg):
+        self.laser = msg
+        self.scan_stamp = stamp_s(msg)
+        if self._sim_now is None and self.scan_stamp is not None:
+            self._sim_now = self.scan_stamp
 
     def _on_joints(self, msg):
         by_name = dict(zip(msg.name, msg.position))
@@ -258,8 +308,36 @@ class RoomNav(Node):
             self.cmd.publish(Twist())
             self.spin(0.04)
 
+    def scan_age(self):
+        """Age of the newest scan in *sim* seconds, or None when unknown.
+
+        Sim time, not wall time: the sim clock collapses when the physics jams
+        (measured real-time factor 0.002 with the base wedged in a chair), so a
+        wall-clock window reports a live sensor as stale exactly when the robot
+        is in trouble. The newest Gazebo stamp seen on /odom (50 Hz) is the
+        reference, and /scan is stamped by the same Gazebo clock - the two were
+        measured 6 ms apart, so the difference is a real age and not a clock
+        skew. None (no stamps at all) is reported as stale, never as fresh.
+        """
+        if self._sim_now is None or self.scan_stamp is None:
+            return None
+        return max(0.0, self._sim_now - self.scan_stamp)
+
+    def _guard(self, verdict, what):
+        """Report a refusal once: printed, logged, and kept on the node.
+
+        Printing it matters as much as returning it: ``execute.run`` and the
+        demo parse room_nav's stdout, and a drive that quietly stops short is
+        the failure mode this whole change is about.
+        """
+        self.guard_refusals.append(dict(what=what, **verdict))
+        line = '  lidar guard refused to %s: %s' % (what, verdict['reason'])
+        print(line, flush=True)
+        self.get_logger().warn(line)
+
     def turn_to(self, yaw, tol=0.05, timeout=20.0):
         end = time.time() + timeout
+        guard_checked = False
         while time.time() < end:
             rclpy.spin_once(self, timeout_sec=0.02)
             if self.pose is None:
@@ -268,13 +346,35 @@ class RoomNav(Node):
                              math.cos(yaw - self.pose[2]))
             if abs(err) < tol:
                 break
+            if not guard_checked:
+                # A rotation sweeps the base's circumscribed circle, so this is
+                # the whole scan, not one sector. Checked once per turn: the
+                # obstacle does not move while the base rotates in place, and
+                # the check costs a scan age read.
+                verdict = lidar.check_turn(self.laser, self.scan_age(),
+                                           topic=self.scan_topic)
+                guard_checked = True
+                if verdict['status'] not in ('ok', 'uncovered'):
+                    self._guard(verdict, 'turn to %.0f deg' % math.degrees(yaw))
+                    self._stop()
+                    return self.pose
             tw = Twist()
             tw.angular.z = max(-1.0, min(1.0, 1.5 * err))
             self.cmd.publish(tw)
         self._stop()
+        return self.pose
 
-    def drive_to(self, tx, ty, tol=0.06, timeout=90.0):
+    def drive_to(self, tx, ty, tol=0.06, timeout=90.0, guard=True):
+        """Drive to (tx, ty). Returns the pose reached, refused or not.
+
+        Guarded by the lidar beam: every iteration asks ``lidar.check_drive``
+        about the direction the base is actually about to move in, and stops if
+        something is inside the clearance, if the scan is missing, or if it is
+        stale. The refusal is printed and recorded - never a silent short stop.
+        ``guard=False`` skips the check for callers that must not be refused.
+        """
         end = time.time() + timeout
+        refused = None
         while time.time() < end:
             rclpy.spin_once(self, timeout_sec=0.02)
             if self.pose is None:
@@ -287,11 +387,26 @@ class RoomNav(Node):
             # Mecanum base: translate holonomically, keep heading steady.
             c, s = math.cos(-yaw), math.sin(-yaw)
             vx, vy = 0.30 * ex / dist, 0.30 * ey / dist
+            bx, by = c * vx - s * vy, s * vx + c * vy
+            if guard:
+                verdict = lidar.check_drive(self.laser, bx, by, self.scan_age(),
+                                            topic=self.scan_topic)
+                if verdict['status'] not in ('ok', 'uncovered'):
+                    refused = verdict
+                    self._guard(verdict, 'drive to (%.2f, %.2f)' % (tx, ty))
+                    break
             tw = Twist()
-            tw.linear.x = c * vx - s * vy
-            tw.linear.y = s * vx + c * vy
+            tw.linear.x = bx
+            tw.linear.y = by
             self.cmd.publish(tw)
         self._stop()
+        if refused is not None:
+            # Say where it stopped, so the caller can see how short it is.
+            if self.pose is not None:
+                print('  stopped at (%.2f, %.2f) - %.2f m short of (%.2f, %.2f)'
+                      % (self.pose[0], self.pose[1],
+                         math.hypot(tx - self.pose[0], ty - self.pose[1]),
+                         tx, ty), flush=True)
         return self.pose
 
     def goto(self, key):
@@ -392,6 +507,7 @@ class RoomNav(Node):
                   % (name, len(keys), '' if len(keys) == 1 else 's',
                      self.pose[0], self.pose[1]))
         self.set_arm(wp.ARM_TUCK)
+        refused_before = len(self.guard_refusals)
         for key in keys:
             self.goto(key)
             if self.pose:
@@ -403,6 +519,15 @@ class RoomNav(Node):
         if self.pose:
             print('  done: %d one-frame capture%s in %s'
                   % (len(keys), '' if len(keys) == 1 else 's', name))
+        # A scan from a pose the guard refused is a scan from somewhere else:
+        # say so, rather than letting "at <waypoint> - whole surface in one
+        # frame" stand for a stop the robot never reached.
+        if len(self.guard_refusals) > refused_before:
+            print('  WARNING: %d drive/turn refusal(s) on the way to %s - the '
+                  'scan(s) above were taken from where the robot actually '
+                  'stopped, not the waypoint'
+                  % (len(self.guard_refusals) - refused_before, name),
+                  flush=True)
 
     def dispatch(self, raw):
         cmd = raw.strip().lower()

@@ -114,6 +114,18 @@ mechanism with a test, not a comment.
 | **Status** | **Blocker**, but the smallest one: the failure is honest and the replacement design already exists in the codebase (publish a token over DDS instead of `docker exec`). Listed as H-5. Section 6.2 uses `--topic-only` so the runbook does not depend on the container at all. |
 | **Verified** | The failure mode, yes: pointed at a nonexistent container, `execute.run()` returns `None` with `last_error` naming the sim. That is the measured behaviour a hardware integrator will meet. |
 
+### 1.7 Lidar obstacle guard (the beam is one plane)
+
+| | |
+|---|---|
+| **Value in sim** | `room_nav.py` subscribes to `/scan` (`sensor_msgs/msg/LaserScan`, 270 samples over +/-1.46263 rad, 0.08..10 m, 10 Hz, `urdf/lidar.gazebo.xacro` -> `launch/ros_ign_bridge.launch.py`) and asks `sim/nav/lidar.py` before every control iteration of `drive_to`, and once at the start of `turn_to`, whether the sector it is about to move into is clear. Clearance is 0.35 m from the base centre (`grasp.ROBOT_HALF` 0.20 m + 0.15 m margin); the sector is +/-30 deg around the commanded `(vx, vy)`, because the base is mecanum and `drive_to` holds yaw while strafing. |
+| **What the beam can see** | One horizontal plane **0.157 m** above the floor (URDF: `base_footprint` -> `base_link` 0.1161 m, `base_link` -> `lidar_link` 0.0405 m; TF in the running sim agrees: [0.090, 0.000, 0.157]). It sees walls (0..0.45 m), chair and table **legs** (0..0.16 / 0..0.24 m), the couch base (0..0.16 m), `tv_stand` (0..0.20 m), `base_console` (0..0.30 m), `base_stool` (0..0.40 m), `storage_crate` (0..0.28 m). |
+| **What the beam cannot see** | The dining-table top (0.24..0.28 m), chair seats (0.16..0.20 m), the couch seat (0.16..0.22 m), the TV (0.22..0.42 m). So this is a **leg-level stop, not collision avoidance** - a chair is seen only while one of its legs crosses the beam, and the seat the robot would hit is above the plane. No costmap, no Nav2, no planning around an obstacle. |
+| **What breaks on hardware** | Stage 1: the topic name is unverified. `/scan` is the sim's name by construction; the HiWonder A1 lidar's topic on the real robot has not been measured by anyone in this project. Stage 2: if the real lidar publishes at a different height (a lidar mounted higher will see tabletops, a lower one will not), the clearance means something different and the beam-height statement in `lidar.py` is wrong for that robot. Stage 3: `ROBOT_SCAN_TOPIC` unset and no publisher on `/scan` means every `drive_to` refuses with `absent` - which is the intended honest failure, not a silent blind drive. |
+| **What the code does** | The topic is resolved through `lidar.scan_topic()` (`ROBOT_SCAN_TOPIC`, default `/scan`) and printed at startup, the same seam `camera.py` provides for the camera. A missing scan is reported `absent`, a scan older than 1.5 **sim** seconds `stale` (sim time, not wall time: the sim clock collapses when the physics jams, measured RTF 0.002 with the base wedged in a chair, and a wall-clock window would call a live sensor stale exactly when the robot is in trouble); the age is measured against the newest `/odom` stamp, which is the same Gazebo clock (the two were measured 6 ms apart). A bearing outside the +/-83.8 deg sweep is reported `uncovered` and driven anyway - a single-plane lidar cannot see behind itself and refusing every strafe would fail every living-room leg. `-inf` readings are dropped, not treated as contact: measured, a genuinely close wall reads **finite** (0.147 m at 0.147 m gap) while 14-ray `-inf` blocks appear in open space at a fixed pose (first draft treated `-inf` as contact and refused a legitimate drive to base). A sector with no usable reading at all is `uncovered`, never called clear. |
+| **Status** | Configurable topic, verified in sim; the hardware topic is **unmeasured**. Refusals print `lidar guard refused to ...` and `do_stop` warns if a scan was taken from a refused pose, so a short stop is never silent. |
+| **Verified** | Yes, live: the demo's two stop-4 legs still reach every stage with the guard active - base `2/2 objects found`, living couch `4/4 objects found`, living TV `4/4 objects found`, kitchen `4/4 objects found`, with no refusal on any leg. A genuine near wall is refused (`obstacle at 0.15 m, +0 deg off the travel direction: 0.24 m from the base centre is inside the 0.35 m clearance (beam plane 0.157 m up)`). The offline raycast of `sim/worlds/home_3areas.sdf` at z = 0.157 follows the live `/scan` to 0.10 m mean over all 270 returns, so the plane and offset match the shipped sensor. |
+
 ## 2. Proving the configurability, rather than claiming it
 
 Every "Configurable" above is backed by a test in
@@ -497,7 +509,8 @@ git status                       # expect only the files this work touched
 # unset every hardware override so the next sim run is the sim:
 unset ROBOT_CAMERA_TOPIC ROBOT_DEPTH_TOPIC ROBOT_CAM_HEIGHT_M \
       ROBOT_CAM_PITCH_DOWN_DEG ROBOT_CAM_FORWARD_M ROBOT_CAM_WIDTH \
-      ROBOT_CAM_HEIGHT_PX ROBOT_CAM_HFOV_DEG ROBOT_PALETTE ROBOT_STT_DEVICE
+      ROBOT_CAM_HEIGHT_PX ROBOT_CAM_HFOV_DEG ROBOT_PALETTE ROBOT_STT_DEVICE \
+      ROBOT_SCAN_TOPIC
 ```
 
 The overrides are environment-only, so "rollback" is `unset`. No source edit is
@@ -854,6 +867,31 @@ because `room_nav` imports `rclpy` and cannot be imported host-only).
 **Status.** Fixed and tested. This is the defect that motivated `camera.py`: the
 README's claim was the specification, and the code did not meet it.
 
+### H-8. The hardware lidar topic has never been measured
+
+**Symptom.** `lidar.scan_topic()` defaults to `/scan`, which is the sim's name
+by construction (`urdf/lidar.gazebo.xacro` publishes `scan`;
+`launch/ros_ign_bridge.launch.py` bridges it to `/scan`). On the HiWonder
+stack the A1 lidar's topic has not been listed by anyone in this project, so
+whether it is `/scan` there is an assumption, not a measurement.
+
+**Fix applied (the seam).** `ROBOT_SCAN_TOPIC` overrides it and
+`room_nav.py` prints `room_nav: lidar topic <topic>` at startup, so a hardware
+log names what it subscribed to - the same pattern as `ROBOT_CAMERA_TOPIC`.
+
+**Fix not applied (the measurement).** Run `ros2 topic list | grep -i scan` on
+the robot and either confirm `/scan` or export the measured name. Until then,
+an unset `ROBOT_SCAN_TOPIC` on a stack that publishes the lidar under another
+name makes every `drive_to` refuse with `absent` - honest, but a refusal the
+robot did not need.
+
+**Also unmeasured: the beam height on the real robot.** `lidar.py` states the
+beam is 0.157 m up from the URDF of this sim. A real lidar mounted higher sees
+tabletops; mounted lower it does not. The docstring and the `1.7` table above
+name what this plane can and cannot see, and that statement is only true for
+the geometry it was measured on.
+
+
 ## 8. What changed, and what did not
 
 Changed (all host-side, all tested, no behaviour change to
@@ -892,6 +930,7 @@ robot, a microphone, or a design decision from a human.
 | **H-1** liveness greps a literal | **Yes** - one function in `execute.py` | a decision: rename vs split (see below) | Section 7 H-1 |
 | **H-5** no non-container transport | No | a design decision: `ROBOT_TRANSPORT=exec\|dds` | Section 7 H-5 |
 | **H-4** `/odom` only | No | does the robot have a map frame at all? | Section 7 H-4 |
+| **H-8** hardware lidar topic unmeasured | No | a physical robot: `ros2 topic list \| grep -i scan` | Section 7 H-8 |
 | **Phase 2** hardware measurements | No | a physical JetRover | Section 6 |
 | **Human speech check** | No | a person with a microphone | Section 3.5 |
 

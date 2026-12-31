@@ -421,6 +421,11 @@ Say these plainly if asked; they are measured, not hedged.
   scan). So "where are you" cannot be answered from what the robot knows. Ask
   it and it says so plainly - naming the last scanned room when it has one -
   and it does not drive anywhere to look; it will not invent a position.
+- The drive path is guarded by the lidar on `/scan`, which is one horizontal
+  plane 0.157 m above the floor: it stops for what crosses that plane (walls,
+  chair legs, table legs, the couch base) and cannot see a chair seat at
+  0.16-0.20 m or the table top at 0.24-0.28 m. It is a leg-level stop, not
+  collision avoidance; see `Docs/Hardware-Runbook.md` 1.7.
 
 ## Cheat sheet
 
