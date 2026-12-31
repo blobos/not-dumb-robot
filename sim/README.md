@@ -94,10 +94,12 @@ transcribes it back, non-empty (`base.en`, CPU/int8). piper-tts 1.9.1 warns
 
 * **Stock weights do not detect this scene.** Installing ultralytics only
   proves the lane loads (`yolo26n.pt` constructs, 80 COCO classes). On
-  `sim/captures/nav_scan_kitchen.png` stock `yolo26n.pt` reports a single
-  "sports ball 0.51" and nothing else — flat-shaded primitives are not COCO.
-  Detection needs a model *trained* on sim data (`gen_dataset.py` +
-  `yolo train`); see [Real object detection](#real-object-detection-yolo).
+  `sim/captures/nav_scan_kitchen.png` stock `yolo26n.pt` at `conf=0.25`
+  reports exactly one detection, "sports ball 0.70" (re-measured 2026-12-31;
+  an earlier "0.51" no longer reproduces), and nothing else — flat-shaded
+  primitives are not COCO. A model *trained* on sim data fixes this; one now
+  exists and was measured (see [Real object
+  detection](#real-object-detection-yolo)).
 * **The lanes compete for the one GPU.** The lane default is `qwen3:1.7b`
   (`llm.MODEL`, reversed from the 27b in commit `35f5cdb`), small enough to
   co-exist. The opt-in `qwen3.6:27b` is not: with it resident it holds
@@ -461,6 +463,102 @@ backends behind one call; see [Real object
 detection](#real-object-detection-yolo). Colour will not survive real textures,
 which is what that section is for.
 
+### How a stage-4 scan actually detects objects (it is not YOLO)
+
+If you have read a log of `./sim/drive.sh nav 1` or `nav 3` and wondered what
+the detector is: **the demo's stage-4 scans do not use YOLO.** Two different
+mechanisms print two different things from the same frame, and neither is a
+neural network as the demo ships.
+
+```
+  OK   cup       match 100%          <- verification: colour at a projected position
+  OK   fork      match  77%
+  4/4 objects found
+
+Kitchen:                            <- discovery: palette segmentation (classify.py)
+- cup or fork or plate, left, upper, 63% confident
+- apple, right, upper, 88% confident
+```
+
+1. **The `OK`/`MISS` lines are verification, and it is colour, always.**
+   `room_nav.py:344` calls `colour.verify_frame(self.img, waypoint, self.pose)`
+   (that is `sim/nav/detect.py`). It projects each object's *known* world
+   position from `scene.py` through the pinhole model, then scores how much of
+   that window matches the object's palette colour. It answers "is the thing
+   where the map says it is", not "what is in this frame". This lane is **not**
+   switched by the backend setting: the comment at `room_nav.py:340-343` says
+   why - a pose-free detector answers a different question and is not better at
+   this one. See [How verification works, and why not YOLO
+   here](#how-verification-works-and-why-not-yolo-here) above for the full
+   argument; this is the same lane.
+2. **The `- apple, left, upper, 75% confident` list is discovery, and by default
+   it is palette segmentation.** `room_nav.py:354` calls
+   `state.build(..., backend=self.backend)`, and `self.backend` is
+   `os.environ.get('ROBOT_DETECTOR_BACKEND', 'palette')` (`room_nav.py:174`).
+   So unless that variable is set, the list comes from `classify.py`: segment
+   the frame against the 12-entry `detect.PALETTE` RGB table, drop regions that
+   are obviously surface (table top, floor, wall - see its docstring and
+   [What it cannot do, and why](#what-it-cannot-do-and-why)), and label each
+   remaining blob with the nearest palette entry by **median** colour in LAB
+   space.
+
+So the answer to "how is it classifying objects" is **colour, twice**:
+palette segmentation for the discovery list, and a projected-position colour
+score for the OK/MISS verification.
+
+#### What `cup or fork or plate` means
+
+A family, not a guess. Two palette entries within `GROUP_TOL = 25.0` LAB
+cannot be told apart by colour, so `classify.families()` merges them and the
+blob is reported as `cup|fork|plate`, rendered in the log as "cup or fork or
+plate". The honest output when two palette entries are close is "one of these",
+not a coin flip: see [`classify.py`'s docstring](nav/classify.py) for the
+method (median colour, not mean, because a blob at a grazing angle mixes object
+and surface) and the [family table](#what-it-cannot-do-and-why) for which
+objects land together (`cushion|mug` 7 LAB apart, `cup|fork|plate` all neutral
+greys, TV stand not found). A single trained YOLO class is a single label, so
+with `--backend yolo` the same field becomes one name and the family wording
+disappears.
+
+#### What "75% confident" means
+
+It is the **palette colour confidence** from `detector.detect_palette`:
+
+```python
+conf = max(0.0, 1.0 - r['dist'] / classify.SEG_TOL)
+```
+
+a blob whose median colour sits right on a palette entry scores near 1.0, one
+at the edge of the `SEG_TOL = 18` LAB radius scores near 0. It is **not** a
+model probability and means nothing about how likely the object is to be that
+thing - under `--backend yolo` the same field is the model's box confidence
+instead. The distinction matters when reading a log: "75% confident" on the
+palette lane means "this blob's colour is 75% of the way to a clean palette
+match", not "the network is 75% sure it is an apple".
+
+#### YOLO is opt-in and unused in the demo as shipped
+
+`--backend yolo` needs trained weights (`--weights` or `$ROBOT_YOLO_WEIGHTS`);
+without them `detector.py` raises `BackendUnavailable` rather than returning an
+empty list (`detector.py:104-122`), so "nothing here" can never look like "no
+model installed". The weights that ship in the tree
+(`sim/nav/yolo26n.pt`, `sim/weights/yolo26n.pt`) are **stock COCO** and call the
+apple a sports ball - useless for this scene. To opt the discovery lane into a
+trained model, see [Real object detection (YOLO)](#real-object-detection-yolo)
+for the training recipe and the measured result. The opt-in runs **where
+Ultralytics is installed**: `room_nav.py` and `snap.py` execute inside the
+container, which has no ultralytics/torch, and `drive.sh` forwards only
+`CAPTURE_DIR`, so there is no working `ROBOT_DETECTOR_BACKEND=yolo ./sim/drive.sh
+...` today. On the host:
+
+```bash
+.venv-vision/bin/python sim/nav/state.py FRAME.png --room kitchen \
+    --backend yolo --weights sim/datasets/runs/home_yolo/weights/best.pt
+```
+
+Switching the backend changes only the discovery list (`state_*.json` and the
+`- ... confident` lines). The `OK`/`MISS` verification stays colour by design.
+
 ## Tests
 
 Run them inside the container. `cv2` and `numpy` are needed, and one test in
@@ -560,10 +658,11 @@ The proposal wants YOLO. Two facts decide how that actually works here:
 1. **The robot does not ship with YOLO.** HiWonder's own "object
    classification" is structured-light depth plus a colour/`Lab` match, the
    same idea as `classify.py`, no neural net. Stock Ultralytics weights are
-   equally useless on this scene: `yolo26n.pt` on the kitchen proof frame
-   reports *sports ball* for the apple, *cup* for the cup, and nothing else,
-   because flat-shaded primitives are not COCO. So a model has to be trained,
-   not downloaded.
+   equally useless on this scene: `yolo26n.pt` on the kitchen proof frame at
+   `conf=0.25` reports one *sports ball* (0.70) where the apple is and nothing
+   else - no *cup*, no *plate*, no *fork* (a *cup* at 0.16 only appears at
+   `conf=0.10`; `stock_baseline.py` prints this) - because flat-shaded
+   primitives are not COCO. So a model has to be trained, not downloaded.
 2. **The sim can label its own data.** Every object's exact box is in the
    world file, and a frame is only as good as the pose it was taken from. The
    committed proof frames were captured after driving, and the controller
@@ -585,17 +684,55 @@ sees each object from many angles rather than one memorised view. Pose is read
 from `ign model -m robot -p`, **not** `/odom`, because odom is wheel
 integration and does not see a teleport at all.
 
-Then train, on the PC with a GPU:
+Then train, on the PC with a GPU. **Measured 2026-12-31** — a first model was
+trained (60 epochs, `imgsz=640`, RTX 4090, 33 s wall clock) from a 76-frame
+`--per-object 20 --seed 0` dataset; the run record is `train_run.json` beside
+the weights:
 
 ```bash
-yolo train data=/tmp/dataset/data.yaml model=yolo26n.pt epochs=100 imgsz=640
+# 1. dataset (in the container, sim up) - 76 frames, 12 classes, 60 train / 16 val
+python3 sim/nav/gen_dataset.py /tmp/dataset --per-object 20 --seed 0
+# 2. train (host, .venv-vision, CUDA 0)
+.venv-vision/bin/python sim/nav/train_yolo.py \
+    --data /tmp/dataset/data.yaml --epochs 60 --imgsz 640 --device 0
+#    -> val: precision 0.907, recall 0.991, mAP50 1.00, mAP50-95 0.904
+# 3. point the state pipeline at the weights (host, .venv-vision)
+.venv-vision/bin/python sim/nav/state.py sim/captures/nav_scan_kitchen.png \
+    --room kitchen --backend yolo \
+    --weights sim/datasets/runs/home_yolo/weights/best.pt \
+    --expect cup plate apple fork
 ```
 
-and point the robot at the result:
+The equivalent one-line Ultralytics command is
+`yolo train data=/tmp/dataset/data.yaml model=yolo26n.pt epochs=60 imgsz=640`.
 
-```bash
-./sim/drive.sh snap --backend yolo --weights best.pt --state
-```
+`best.pt` is 5.4 MB and **not committed**: `*.pt` and `sim/datasets/` are
+gitignored, so the weights live wherever you trained them
+(`sim/datasets/runs/home_yolo/weights/best.pt` on this host). A fresh clone
+reproduces them with the three commands above; there is nothing to download.
+
+**What the trained model actually does (measured, committed proof frames,
+never seen in training):** the four kitchen objects come back with individual
+labels — `apple 0.94, plate 0.93, cup 0.93, fork 0.69` — where palette can only
+say `cup or fork or plate`. `nav_scan_base.png`: `mug 0.90, toolbox 0.68`.
+Two honest misses: `nav_scan_living_couch.png` reports the dog as `cushion
+0.56` (two cushions, no dog), and `nav_scan_living_tv.png` reports the stand
+twice (`stand 0.71`, `stand 0.46`) though it is one object. On a 76-frame
+dataset the grey identity score is **46/47 for YOLO against 0/47 for palette
+discovery** (`eval_yolo.py`), which is the number that matters for
+`cup|fork|plate`; the val split is same-generator, not held out.
+
+The YOLO lane runs where Ultralytics is installed — **on the host
+(`.venv-vision`), not in the robot container**. The container has no pip, no
+torch and no ultralytics, so `ROBOT_DETECTOR_BACKEND=yolo ./sim/drive.sh ...`
+refuses at startup (`ROBOT_DETECTOR_BACKEND=yolo is unusable: ultralytics is
+not installed`), which is the honest `BackendUnavailable` gate, not a bug.
+`drive.sh` also forwards only `CAPTURE_DIR` into the container, so the env var
+never reaches `room_nav.py` anyway. To use the trained model today, run
+`state.py` / `detector.YoloBackend` on the host against captured frames (step 3
+above); the scan itself still uses palette, and its `OK`/`MISS` verification
+stays colour by design (see [How a stage-4 scan actually detects
+objects](#how-a-stage-4-scan-actually-detects-objects-it-is-not-yolo)).
 
 ### The two backends and the state object
 
@@ -604,12 +741,18 @@ which is in use:
 
 | | backend | Returns | Status |
 |---|---|---|---|
-| now | `palette` | family + colour confidence | works on the flat-shaded sim |
-| trained | `yolo` | class + box confidence | runs any `.pt`; `BackendUnavailable` if Ultralytics/weights are missing |
+| **default** | `palette` | family + colour confidence | works on the flat-shaded sim; what the demo's stage-4 scans use |
+| opt-in | `yolo` | class + box confidence | **a trained model now exists** (measured above); runs on the host `.venv-vision` only - the container has no ultralytics/torch, so the yolo backend refuses there; `BackendUnavailable` if Ultralytics/weights are missing |
 
 Asking for `yolo` without weights raises instead of returning an empty list, so
 "nothing here" and "no model installed" never look the same to a decision
 model.
+
+`palette` stays the default: the demo's scans run inside the container, where
+Ultralytics is not installed, and the trained model is better at naming the
+greys but was measured to mislabel the couch dog as `cushion 0.56` and to
+report the TV stand twice. Opt in (`state.py --backend yolo --weights ...`) for
+naming; keep `palette` for the shipped scan.
 
 `state.py` turns detections into the thing the proposal's pipeline actually
 consumes (`CV -> updated state -> Laya/Qwen`), as JSON:

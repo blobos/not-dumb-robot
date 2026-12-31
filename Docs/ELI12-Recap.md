@@ -24,7 +24,7 @@ That is on purpose. A robot that cannot invent an action cannot invent a wrong o
 1. It gets one sentence in four wrong. Out of 94 test sentences it picked the right action 73.4% of the time. Most mistakes are it asking you to repeat, not it doing the wrong thing. That is the safer kind of mistake.
 2. Telling "look around" apart from "just drive there" is only 70.8% correct. It rarely swaps them. It usually gives up instead.
 3. Its eyes are simple. It matches colours, not shapes. On the kitchen table the cup, the fork and the plate are all grey, so it cannot tell them apart and reports them as "one of these three".
-4. The real vision model is installed but was never trained. YOLO is there. No trained weights exist yet, so nothing uses it. The free off-the-shelf version is useless here: it calls the apple a sports ball.
+4. The demo's eyes are still colour, not YOLO. A YOLO model is installed and was trained for the first time on 2026-12-31 (60 rounds, fits 76 pictures). It now names the grey cup, fork and plate separately, where colour can only say "one of these three". But it is switched off by default, it only runs on the PC (not inside the robot's container), and it got the couch dog wrong once. So nothing in the demo uses it yet. The free off-the-shelf version is useless here: it calls the apple a sports ball.
 5. One document is out of date. `Docs/Technical-Report.md` still says picking things up is not wired in. That stopped being true in the newest change.
 6. It has never run on real hardware. Everything so far is in the simulation.
 
@@ -33,7 +33,7 @@ That is on purpose. A robot that cannot invent an action cannot invent a wrong o
 In order of how much it helps:
 
 1. Fix the out-of-date document. Two sections describe a problem that no longer exists.
-2. Train the vision model. All the code to make training data already exists. Nobody has run it yet. This is the biggest missing piece.
+2. Make the trained vision model the default. It exists now and names the grey objects; it needs to run where the robot runs and to stop getting the dog wrong.
 3. Get the accuracy above 73.4%. Someone already raised it from 54% to 73% just by rewording how the actions are described. There is room to do that again.
 4. Run it on the actual robot. Nothing has been tested on hardware.
 

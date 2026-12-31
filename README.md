@@ -32,7 +32,7 @@ stage proves, the expected output, and what to say when something refuses.
 | Laya picks the action from a fixed set | Laya 0.6.0, English encoder, 8 actions | 73.4% intent accuracy on 94 utterances |
 | WhisperRT-Streaming for speech in | faster-whisper, CPU int8 | A real mic captures a 5 s WAV. No human speech transcribed yet. |
 | Qwen 1.7B writes replies | qwen3:1.7b through ollama | One live reply truncated; the template carried that turn |
-| YOLO26n for object detection | Colour matching ships. YOLO installed, no trained weights | Stock COCO weights call the apple a sports ball |
+| YOLO26n for object detection | Colour matching ships. A YOLO model was trained on sim data and measured; it is opt-in and runs on the host | Trained: mAP50 1.00 / mAP50-95 0.904 on 16 val frames; names the grey kitchen objects individually (46/47) where colour reports `cup|fork|plate` (0/47). Stock COCO weights still call the apple a sports ball |
 | VoiceStudio for speech out | Piper, lessac medium voice | WAV round trip matches the source exactly |
 
 The eight actions are inspect, navigate, pickup, drop, report, ask_clarification, chat and stop. A generative model cannot return anything outside that list, so an action the robot cannot perform cannot be invented. Its failure mode is refusal.
@@ -72,7 +72,7 @@ Three things about the accuracy figure. A third retune of the action description
 
 ## What does not work
 
-**Object detection is not trained.** The pipeline exists and no model was ever fitted. `sim/nav/train_yolo.py`, `eval_yolo.py`, `gen_dataset.py` and `stock_baseline.py` are all in the tree; `sim/datasets/` does not exist and there are no trained weights. Colour matching ships in its place, and it merges the grey kitchen objects into `cup|fork|plate`.
+**Object detection is trained, but not what ships.** A first YOLO model was trained on 2026-12-31 (`gen_dataset.py` → `train_yolo.py`, 60 epochs; `train_run.json` in `sim/datasets/runs/home_yolo/`). Its weights are gitignored, so `sim/datasets/` is absent on a fresh clone. Measured on 16 val frames: mAP50 1.00, mAP50-95 0.904; on the committed proof frames it names `apple, plate, cup, fork` where colour reports `cup|fork|plate` — but it mislabels the couch dog as `cushion 0.56` and reports the TV stand twice. It is **opt-in and host-only**: the container has no ultralytics/torch, so `ROBOT_DETECTOR_BACKEND=yolo` refuses there. Colour matching is the default, and 14/14 objects still verify by colour. See `sim/README.md` § "Real object detection (YOLO)".
 
 **It has never run on a robot.** Three defects block a physical run:
 

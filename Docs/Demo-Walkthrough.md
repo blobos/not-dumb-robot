@@ -142,11 +142,13 @@ The YOLO attempt prints:
 backend 'yolo' unavailable: ultralytics is not installed; train/download a model or use the palette backend (pip install ultralytics)
 ```
 
-**Say:** "The colour lane ships. The YOLO lane is installed on the host but was
-never trained, so it refuses rather than returning an empty room that would read
-as 'nothing is there'." If someone asks about the stock COCO weights: they call
-the apple a sports ball, which is why the setup script's honest limit says
-installing ultralytics only proves the lane loads.
+**Say:** "The colour lane ships. The YOLO lane is installed on the host but not
+in this container, so here it refuses rather than returning an empty room that
+would read as 'nothing is there'." A trained model now exists on the host
+(measured 2026-12-31; see `sim/README.md`), but it is opt-in and needs to run
+where ultralytics is installed. If someone asks about the stock COCO weights:
+they call the apple a sports ball, which is why the setup script's honest limit
+says installing ultralytics only proves the lane loads.
 
 ### Stage 3 of 8 — Flash
 
@@ -185,6 +187,16 @@ expected', which is a prompt to look again, not a claim of absence." You will
 see exactly that on the TV scan: verification finds the stand's window, while
 discovery lists only the TV. Do not paper over it; it is the same distinction
 the proposal draws between verifying a scan and discovering objects.
+
+If someone asks **which detector this is: neither lane is YOLO.** The `OK`/`MISS`
+lines are colour at a projected position (`detect.verify_frame`), and the
+`- apple, left, upper, 75% confident` list is palette segmentation
+(`classify.py`, via `ROBOT_DETECTOR_BACKEND`, default `palette`). Both are
+colour. `cup or fork or plate` is honesty about palette colours 25 LAB apart,
+not a guess, and "75% confident" is colour agreement, not a model probability.
+A trained YOLO model exists now but is opt-in and host-only; the full
+explanation is `sim/README.md` § "How a stage-4 scan actually detects objects
+(it is not YOLO)".
 
 The stage then offers two optional hands-on checks: `k` for raw keyboard
 teleop, `m` for the room menu (`1` base, `2` kitchen, `3` living, `s` scan,
@@ -404,9 +416,14 @@ Say these plainly if asked; they are measured, not hedged.
 
 - The resolver is **73.4%** on the frozen set and on the holdout. inspect vs
   navigate is **70.8%** frozen, 87.5% holdout, with zero direct swaps.
-- **YOLO is not trained.** No weights exist for this scene. Stock COCO weights
-  call the apple a sports ball. Colour matching ships in its place and merges
-  the grey cup, fork and plate into one family.
+- **The demo's scans are not YOLO.** Stage 4 uses palette segmentation for
+  discovery and projected-position colour for `OK`/`MISS` verification. A YOLO
+  model was trained on 2026-12-31 (60 epochs, mAP50 1.00 on 16 val frames) and
+  names the grey kitchen objects individually (46/47 vs 0/47 for colour), but
+  its weights are gitignored and it runs only on the host, not in the container.
+  It also mislabelled the couch dog as `cushion` and reported the TV stand
+  twice. Colour matching ships and stays the default. Stock COCO weights still
+  call the apple a sports ball.
 - **Nothing has run on a physical robot.** Three defects block it: H-1 (the
   liveness check greps for the sim's camera topic), H-4 (`/odom` is ground
   truth here, wheel integration on a robot), H-5 (`execute.run()` only knows
