@@ -12,6 +12,19 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DISPLAY_PORT="${DISPLAY:-:1}"
 LAUNCH_ARGS="${*:-gui:=true}"
 
+# One sim at a time. Two launches share one /world/robot_world and one
+# /controller_manager, so the second spawn lands in whichever Gazebo answers
+# first and its spawner then waits on a service that never appears. An
+# orphaned Gazebo from a dead launch is just as fatal, so match that too.
+# The brackets keep pgrep from matching this script's own argv.
+DUP="$(docker exec "$CONTAINER" pgrep -af '[r]os2 launch robot_gazebo|[i]gn gazebo' || true)"
+if [ -n "$DUP" ]; then
+  echo "error: a sim is already running in $CONTAINER:" >&2
+  echo "$DUP" >&2
+  echo "       stop it first: docker exec $CONTAINER pkill -INT -f '[r]os2 launch robot_gazebo'" >&2
+  exit 1
+fi
+
 "$HERE/install.sh"
 
 # The container's Gazebo GUI talks to this machine's X server, which only
