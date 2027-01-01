@@ -1,4 +1,4 @@
-"""Static guards on sim/demo.sh: no teleport, no grasp, seven steps, 14 [PASS].
+"""Static guards on sim/demo.sh: no teleport, no grasp, seven steps, 16 [PASS].
 
 Run offline, no sim, no checkpoint, no torch:
 
@@ -9,7 +9,7 @@ never teleports the robot (grasping is what teleported it - the base stance
 `grasp.py:236` `teleport`, the attach lock's per-move `set_pose`, the drop
 `_DROP_SAFE_POSE`), offers no grasp token, has seven steps with flash off the
 default path (reachable through the `f` prompt key), and its `--verify`
-asserts exactly 14 [PASS] lines.
+asserts exactly 16 [PASS] lines.
 
 A grep-based check is deliberate: the grep is the failure condition. If a
 `set_pose`, a `teleport(`, `_DROP_SAFE_POSE`, a `g:`/`d:` token or a `pick up`
@@ -57,11 +57,20 @@ def test_demo_has_no_pose_resync_block(demo):
 
 
 def test_no_grasp_turn_in_the_repl_script(demo):
-    """The stage-5 REPL script has no pickup/drop turn; it is navigate+report."""
+    """The stage-5 REPL script: navigate, report, then the indirect question.
+
+    No pickup/drop turn. The third turn is the indirect question the demo
+    never spells out as a kitchen request: "what's for dinner?". It resolves
+    to inspect/kitchen (token 2) only because turn 1 left a kitchen state -
+    cold, the same sentence asks the user to repeat it.
+    """
     m = re.search(r"REPL_SCRIPT=\"\$\(cat <<'EOF'\n(.*?)\nEOF", demo, re.S)
     assert m, 'could not find the scripted REPL block'
     turns = [t.strip() for t in m.group(1).splitlines() if t.strip()]
-    assert turns == ['go to the kitchen', 'tell me what the camera saw']
+    assert turns == ['go to the kitchen', 'tell me what the camera saw',
+                     "what's for dinner?"]
+    assert 'kitchen' not in turns[-1].lower(), (
+        'the last turn must stay indirect: it must not name the room')
     joined = ' '.join(turns).lower()
     assert 'pick up' not in joined and 'drop' not in joined
 
@@ -112,20 +121,22 @@ def test_prompt_offers_the_new_keys(demo):
     assert 'demo_on_sigint' in demo and 'CHILD_PGID' in demo
 
 
-def test_verify_assert_count_is_14(demo):
-    """--verify must print 14 [PASS] lines: 9 run_checked + 5 direct checks.
+def test_verify_assert_count_is_16(demo):
+    """--verify must print 16 [PASS] lines: 9 run_checked + 7 direct checks.
 
     `run_checked` prints its own [PASS] (through run_step -> check_contains,
-    the one indented 4 spaces inside the helper). The other five are the
-    geometry check and the two REPL + two voice check_contains calls, all
-    indented 8 in the AUTO=1 branches. Verified live: the 2026-12-31
-    --verify run ended with EXIT=0 and exactly 14 [PASS] lines.
+    the one indented 4 spaces inside the helper). The other seven are the
+    geometry check in stage 1, then four stage-5 REPL checks (kitchen, apple,
+    and the two on the last turn's reply: 'in the kitchen' and 'which one did
+    you mean?') and the two stage-6 voice checks, all indented 8 in the
+    AUTO=1 branches. The count was 14 before the indirect-question card added
+    the two last-turn checks.
     """
     n_run_checked = len(re.findall(r'run_checked "', demo))
     n_checks = len(re.findall(r'^        check_contains "', demo, re.M))
     assert n_run_checked == 9, n_run_checked
-    assert n_checks == 5, n_checks
-    assert n_run_checked + n_checks == 14
+    assert n_checks == 7, n_checks
+    assert n_run_checked + n_checks == 16
 
 
 def test_demo_prints_the_pane_commands(demo):

@@ -14,7 +14,7 @@ Everything runs in Gazebo. No run on a physical robot is recorded here.
 For a guided tour of every lane (or a non-interactive self-check), with the sim already up:
 
 ```bash
-./sim/demo.sh            # pauses at each of the 8 stages for human input
+./sim/demo.sh            # pauses at each of the 7 stages for human input
 ./sim/demo.sh --verify   # asserts every stage, no pauses
 ```
 
@@ -51,7 +51,7 @@ The proposal walks through three scenarios. Here is where each one actually land
 
 ```bash
 .venv/bin/python -m pytest sim/nav -q --ignore=sim/nav/test_room_nav_stdin.py
-# 291 passed, 7 skipped
+# 361 passed, 7 skipped, 117 subtests passed
 ```
 
 The ignored file needs `rclpy` inside the container.
@@ -66,7 +66,7 @@ The ignored file needs `rclpy` inside the container.
 | Grasp a cup | Verified attach |
 | Write state beside each frame | One JSON per scan, overwritten, no history |
 | Text to speech | WAV round trip exact |
-| Full demo, `./sim/demo.sh --verify` | 8 stages, 18 live assertions passed (2026-12-24) |
+| Full demo, `./sim/demo.sh --verify` | 7 stages, 16 live assertions passed (2027-01-01) |
 
 Three things about the accuracy figure. A third retune of the action descriptions was attempted on 2026-12-17, measured, and rejected, because random English words scored as well as the rewrite did. The remaining misses split into 22 vocabulary gaps where the model abstains, 12 genuine ambiguities, 13 where another description stole the utterance, and 3 where the margin gate overrode a correct top answer. Descriptions cannot fix abstentions, so the ceiling for this encoder sits at 73.4%. A better encoder, a state-conditioned call, or a second disagreeing signal is where the next gain has to come from.
 
@@ -87,7 +87,7 @@ The full list, with evidence, is in `Docs/Hardware-Runbook.md` Section 7.
 | Path | What it is |
 |---|---|
 | `sim/README.md` | Scene, waypoints, vision, grasp, every measured limit |
-| `Docs/Demo-Walkthrough.md` | Presenter script: setup, the 8 demo stages, expected output, troubleshooting |
+| `Docs/Demo-Walkthrough.md` | Presenter script: setup, the 7 demo stages, expected output, troubleshooting |
 | `Docs/Proposal.md` | The original plan |
 | `Docs/Technical-Report.md` | Every measurement, defect and rejected idea |
 | `Docs/Hardware-Runbook.md` | Sim-only assumptions, stop procedure, hardware procedure |

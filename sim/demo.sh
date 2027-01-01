@@ -460,8 +460,8 @@ while true; do
     banner 5
     if [ "$AUTO" -eq 0 ]; then
       expect_box \
-        "Press Enter to run the scripted 2-turn REPL showcase (navigate -> report), then optionally try your own REPL sentences." \
-        "Turn 1 'go to the kitchen' drives the robot and scans; Turn 2 'tell me what the camera saw' reports that fresh state without moving. No pickup/drop: grasping is out of the demo on purpose (it teleports the base - see Docs/Demo-Walkthrough.md)."
+        "Press Enter to run the scripted 3-turn REPL showcase (navigate -> report -> indirect question), then optionally try your own REPL sentences." \
+        "Turn 1 'go to the kitchen' drives the robot and scans; Turn 2 'tell me what the camera saw' reports that fresh state without moving; Turn 3 'what's for dinner?' is an indirect question - the demo never says kitchen in it, and nothing in resolve.py maps dinner words to a room: the resolver reads the room off the state text that turn 1 left, so it resolves to inspect/kitchen (command token 2) only because that state says kitchen. Cold, with no prior state, the same sentence asks the user to repeat it. No pickup/drop: grasping is out of the demo on purpose (it teleports the base - see Docs/Demo-Walkthrough.md)."
       pause_step
     fi
     if [ -n "$GOTO" ]; then continue; fi
@@ -469,10 +469,11 @@ while true; do
       REPL_SCRIPT="$(cat <<'EOF'
 go to the kitchen
 tell me what the camera saw
+what's for dinner?
 EOF
 )"
 
-      printf 'Running a 2-turn multi-turn session (with ROBOT_LLM=0 to show deterministic template replies too):\n'
+      printf 'Running a 3-turn multi-turn session (with ROBOT_LLM=0 to show deterministic template replies too):\n'
       printf '%s\n' "$REPL_SCRIPT" | sed 's/^/  you> /'
       printf '\n--- Robot replies ---\n'
       REPL_OUT="$(printf '%s\n' "$REPL_SCRIPT" | ROBOT_LLM=0 "$HERE/ask.sh" 2>&1)" || true
@@ -481,6 +482,18 @@ EOF
       if [ "$AUTO" -eq 1 ]; then
         check_contains "$REPL_OUT" "kitchen" "REPL navigate to the kitchen"
         check_contains "$REPL_OUT" "apple" "REPL report of the kitchen scan"
+        # The indirect question is the LAST turn, so its reply is the last
+        # non-empty line of the session. The claim is kept narrow: the reply
+        # to "what's for dinner?" looked in the kitchen and asked which object
+        # - that is loop._decide_next + reply() over the state turn 1 left.
+        # Nothing in resolve.py maps dinner words to a room: the room is read
+        # off the state text. Cold, with no prior state, the same sentence
+        # asks the user to say it again; the demo does not claim otherwise.
+        # The REPL prints its prompt on the same line as each reply and once
+        # more at EOF, so strip the prompt text before taking the last line.
+        REPL_LAST="$(printf '%s\n' "$REPL_OUT" | sed 's/^you> ([^)]*) //' | grep -v '^[[:space:]]*$' | tail -n 1)"
+        check_contains "$REPL_LAST" "in the kitchen" "REPL indirect question looked in the kitchen"
+        check_contains "$REPL_LAST" "which one did you mean?" "REPL indirect question asked which object"
       fi
 
       if [ "$AUTO" -eq 0 ] && [ -t 0 ] && [ -t 1 ]; then

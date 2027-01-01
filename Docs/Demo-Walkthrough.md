@@ -77,11 +77,13 @@ base — see "Why grasping is not in the demo".)
 ./sim/demo.sh --verify 2>&1 | tee /tmp/demo_verify.log   # terminal 2
 ```
 
-A good run ends with `DEMO COMPLETE` / `ALL DEMO STEPS COMPLETE.` and **14
+A good run ends with `DEMO COMPLETE` / `ALL DEMO STEPS COMPLETE.` and **16
 `[PASS]` lines** (down from 18: two flash assertions went with the flash stage,
-and two grasp assertions went with the grasp turns the demo no longer runs).
-Keep the log; if a live stage behaves differently, the log says whether the
-host or the demo changed.
+and two grasp assertions went with the grasp turns the demo no longer runs; then
+up from 14 by the two stage-5 checks on the indirect question's reply). Measured
+on 2027-01-01: `./sim/demo.sh --verify` printed exactly 16 `[PASS]`, no `[FAIL]`,
+and 7 stage banners. Keep the log; if a live stage behaves differently, the log
+says whether the host or the demo changed.
 
 ### Preflight in ten seconds
 
@@ -264,7 +266,7 @@ lane is a 1.7B model, the state is what is authoritative, and the deterministic
 template carries the turn when the model is unavailable. Stage 5 shows that
 template.
 
-### Stage 5 of 7 — Multi-turn REPL, navigate and report
+### Stage 5 of 7 — Multi-turn REPL, navigate, report, and an indirect question
 
 **Shows:** state carried across turns, and the deterministic template reply when
 the prose lane is off. The script runs this session with `ROBOT_LLM=0` so the
@@ -273,20 +275,44 @@ template prose is visible.
 ```
 you> go to the kitchen
 you> tell me what the camera saw
+you> what's for dinner?
 ```
 
-The replies (from a verified run — the wording follows the fresh state):
+The replies (from the verified run of 2027-01-01 — the wording follows the fresh
+state, so the object names and counts move run to run):
 
 ```
-I found plate, fork and apple in the kitchen - which one did you mean?
-In the kitchen: centre (cup or fork or plate), left (cup or fork or plate), centre apple, right (cup or fork or plate).
+I found fork, plate and apple in the kitchen - which one did you mean?
+In the kitchen: left (cup or fork or plate), centre (cup or fork or plate), centre apple, right (cup or fork or plate).
+I found fork, plate and apple in the kitchen, but cup|fork|plate (1 of 3 not seen) was not seen though expected - which one did you mean?
 ```
+
+The third turn is the point of the stage. `what's for dinner?` never says
+*kitchen*: it is an indirect question the robot has to turn into a look on its
+own. It does so **because of the state turn 1 left behind**, not because the
+sentence implies cooking. The resolver is state-conditioned: the same sentence
+with no prior state (`./sim/ask.sh "what's for dinner?"`) gates to
+`ask_clarification` at confidence 0.673 and answers
+`I am not sure what you meant - could you say that again?`. With a kitchen state
+present it resolves to `inspect` with room `kitchen` (command token `2`) at
+confidence 0.938, margin 0.909. Nothing in `resolve.py` maps the words *dinner*
+or *cooking* to a room — the module docstring states principled slots with no
+substring matching — so the room is read off the state text: the same sentence
+against a state whose room is `living` resolves to inspect room `living`,
+command token `3`, and against a state with no objects and a neutral summary it
+resolves to `report` with no room and no drive.
 
 **Say:** "The kitchen has several things in view, so the follow-up rule names
 them instead of guessing — that fires more often than the proposal assumed,
 because the grey cup, fork and plate are one family to the colour detector. The
 second turn is a report: it re-reads the state the first turn's scan produced and
-moves nothing."
+moves nothing. The third turn is the interesting one, and it is worth being
+precise about: 'what's for dinner?' is not a command. Nothing in the sentence
+names a room. The robot looks in the kitchen because turn 1 left a kitchen state
+— the room slot is read off that state's text, not off the sentence. Asked cold,
+on its own, the same sentence asks you to repeat it. That is the honest boundary:
+a state-conditioned resolver, not a model that understood that dinner implies
+cooking."
 
 #### Why grasping is not in the demo
 
@@ -390,6 +416,15 @@ improvising under pressure.
 | chat | `hello, how are you?` |
 | ask_clarification | `what is cooking?` |
 | stop | `stop right now` |
+
+One row of that table depends on context, and it is the one Stage 5 now shows:
+a question that names no room resolves only when a state is present.
+`what's for dinner?` asked cold (`./sim/ask.sh "what's for dinner?"`, no prior
+state) gates to `ask_clarification`. The same sentence inside the Stage 5 REPL,
+after `go to the kitchen`, resolves to `inspect` with room `kitchen` (command
+token `2`) at confidence 0.938, margin 0.909, because the room slot is read off
+the state text that turn 1 left. Measured 2027-01-01; nothing in `resolve.py`
+keys on the words *dinner* or *cooking*.
 
 Two rules keep a live demo out of trouble:
 
@@ -498,7 +533,8 @@ pixels: no` still holds on Gazebo Fortress 6.18 (ambient `<ambient>` is 1.0 1.1
 1.0, and a runtime `light_config` light is accepted but does not change the
 rendered frame). `sim/nav/flash.py`, `drive.sh nav f` and the room menu's `f`
 all still work; `--verify` no longer asserts either flash line, which is why its
-`[PASS]` count is 14 and not 16.
+`[PASS]` count is 16 and not 18 (the two flash lines plus the two stage-5
+indirect-question checks account for the difference).
 
 For the measurement behind any claim above, `sim/README.md` carries the limits
 per layer, `Docs/Technical-Report.md` carries the evidence, and
