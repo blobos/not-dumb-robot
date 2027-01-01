@@ -45,3 +45,4 @@ In order of how much it helps:
 - **Piper**: turns text into speech.
 - **YOLO**: a model that finds objects in pictures.
 - **Waypoint**: a named parking spot for the robot, like "in front of the kitchen table".
+- **Kitchen vs dining table**: the dining table is furniture inside the kitchen, not a room. The parking spot is named `kitchen`, so saying "dining room" does not pick a place.

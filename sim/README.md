@@ -16,6 +16,13 @@ rooms and placeholder objects the robot camera can see.
 `[1] [2] [3]` are the navigation stops. See
 [Navigation](#navigation-drive-to-a-room-and-scan-it).
 
+The kitchen area is the one with the dining table in it: `dining_table` at
+x = -4.6, with the four objects (cup, plate, apple, fork) on top. The table is
+furniture *inside* the kitchen, not a room of its own, so the navigable stop is
+called **`kitchen`** (token `2`). There is no `dining room` stop, and
+`actions.ROOM_SLOTS` is `('base', 'kitchen', 'living')`, so a request that
+says "dining room" does not fill the room slot.
+
 ## Quick start
 
 ```bash
